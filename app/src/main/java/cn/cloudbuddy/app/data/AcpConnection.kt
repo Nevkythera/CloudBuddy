@@ -147,6 +147,17 @@ class AcpConnection(
     @Volatile var loadTimedOut: Boolean = false
         private set
 
+    /**
+     * 建连后的 `session/load` 期间抑制一切向 UI 的推送（快照 + 回放进度）。
+     *
+     * 用途：重启后缓存已秒显、用户发消息时才新建连接。此时 ACP 协议仍要求跑完整的
+     * initialize + session/load（否则服务端无法恢复会话上下文、模型也拿不到），但这次
+     * 回放不该被用户看见——否则「发一条消息」就触发一次全量历史拉取的动画 + 整份覆盖。
+     * reducer 照常接收历史（turn/seq 正确衔接），只是不推界面；load 收尾由调用方恢复本
+     * 开关，此后 prompt 的实时事件正常上屏，界面从「缓存 + 新消息」无缝续接。
+     */
+    @Volatile var suppressPublish: Boolean = false
+
     /** 最后一个业务事件的到达时间，供回放静默判定使用。 */
     @Volatile private var lastEventAt: Long = 0L
 
@@ -528,6 +539,8 @@ class AcpConnection(
     }
 
     private fun publishReplayProgress() {
+        // 静默建连（发消息时才 load）：回放进度不上报，界面不显示拉取动画。
+        if (suppressPublish) return
         val now = System.currentTimeMillis()
         if (now - lastPushAt < REPLAY_PROGRESS_INTERVAL_MS) return
         lastPushAt = now
@@ -542,6 +555,9 @@ class AcpConnection(
     }
 
     private fun emitSnapshotLocked() {
+        // 静默建连（发消息时才 load）：回放快照不推界面，缓存消息不被整份覆盖。
+        // reducer 仍在正常接收历史，load 收尾后调用方恢复本开关，实时事件照常上屏。
+        if (suppressPublish) return
         lastPushAt = System.currentTimeMillis()
         onUpdate?.invoke(snapshot())
     }

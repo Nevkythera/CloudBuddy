@@ -679,7 +679,9 @@ class BuddyRepository(val settings: AppSettings) {
         if (isLocalConv(id)) return false
         val conn = withContext(Dispatchers.IO) {
             connections.remove(id)?.close()
-            connection(id)
+            // 静默 load：补历史本就该「内容悄悄变多」，不该因 session/load 回放再次触发
+            // 全量拉取动画（onReplayProgress → loadingConversation）。快照由下面主动取。
+            connection(id, silentLoad = true)
         }
         if (_ui.value.activeId != id) return false
         val snap = conn.snapshot()
@@ -1968,17 +1970,19 @@ class BuddyRepository(val settings: AppSettings) {
         val runningNow = (remoteNow != null && StateReconciler.isActive(remoteNow.state)) ||
             StateReconciler.isActive(_ui.value.conversations.firstOrNull { it.id == id }?.state) ||
             hasLiveTurn(id) || streamAlive(id) || openTurn(id)
-        // 只有在「明确查到服务端、且它已终结」时才敢用缓存：
-        // - 服务端说在跑 → 缓存是旧快照，必须走完整回放；
-        // - 服务端没查到（网络抖动）→ 无法证明任务已结束，同样走完整回放，别拿缓存赌。
-        val canUseCache = !forceReload && !runningNow && remoteNow != null
+        // 缓存只做秒显占位，是否用取决于服务端可达；执行中会话也允许秒显——它正在产生的
+        // 新消息由静默 load 去捞，缓存只是先给用户一点内容看，绝不作为真相。
+        // - 服务端没查到（网络抖动）→ 不铺缓存，避免拿旧快照赌。
+        val canUseCache = !forceReload && remoteNow != null
         val cached = if (canUseCache) cachedHistoryFor(id) else emptyList()
 
         // 缓存是否就是云端最新：服务端给了可信 updatedAt、且没超过缓存写入时记录的版本戳。
         // updatedAt <= 0 视为不可信（服务端没给时间），保守走回放。
+        // 执行中会话**绝不**命中这里：服务端 updatedAt 滞后于流式产生的新消息，一旦把缓存
+        // 当成最新而不建连，这一轮正在产生的新消息就永远上不了屏。它必须走静默 load。
         val cacheStamp = settings.cloudCacheStamp(id)
         val remoteUpdatedAt = remoteNow?.updatedAt ?: 0L
-        val cacheIsFresh = cached.isNotEmpty() && remoteUpdatedAt > 0L &&
+        val cacheIsFresh = !runningNow && cached.isNotEmpty() && remoteUpdatedAt > 0L &&
             remoteUpdatedAt <= cacheStamp
         if (cacheIsFresh) {
             // 缓存即最新真相：直接渲染，不开连接、不开拉取动画。状态和产物取会话列表里
@@ -2001,15 +2005,22 @@ class BuddyRepository(val settings: AppSettings) {
         }
 
         if (cached.isNotEmpty()) {
-            // 缓存可能是旧版：秒显占位，但**不**关拉取动画——它只表示「正在从云端拉取」，
-            // 必须一直转到 onSuccess/onFailure。UI 层已让消息列表与顶部浮层动画共存。
+            // 缓存可能是旧版：秒显占位。
+            // - 已终结的会话：保留拉取动画（它表示「正在从云端拉取」），转到 onSuccess/onFailure；
+            //   UI 层已让消息列表与顶部浮层动画共存。
+            // - 执行中会话：load 是静默的（悄悄把正在产生的新消息捞回来），不该显示「全部拉取」
+            //   的浮层动画——关掉 loadingConversation，缓存先显示，新消息随后无缝续上。
             _ui.value = _ui.value.copy(
                 messages = cached,
+                loadingConversation = if (runningNow) false else _ui.value.loadingConversation,
                 historyNotice = CACHE_SYNC_NOTICE
             )
         }
         val result = runCatching {
-            withContext(Dispatchers.IO) { connection(id) }
+            // 执行中会话静默建连：ACP 协议层仍要跑完整 session/load 捞正在产生的新消息，
+            // 但不显示全量拉取动画、不用回放快照逐条冲刷界面。reducer 照常收历史，
+            // 收尾由下面的 onSuccess 一次性上新（含新消息）。
+            withContext(Dispatchers.IO) { connection(id, silentLoad = runningNow) }
         }
         result.onSuccess { conn ->
             // 期间用户可能已经切走，回放慢的时候尤其容易撞上。
@@ -2141,7 +2152,9 @@ class BuddyRepository(val settings: AppSettings) {
                     return@launch
                 }
                 inFlightTurns.add(id)
-                val conn = withContext(Dispatchers.IO) { connection(id) }
+                // 静默建连：重启后缓存已秒显，发消息才建连时那次 session/load 回放
+                // 不该触发全量拉取动画、也不该用回放快照覆盖界面缓存消息。
+                val conn = withContext(Dispatchers.IO) { connection(id, silentLoad = true) }
                 turnConn = conn
                 // 这一轮是本客户端发起的：允许它的 SSE 事件推进度/状态。
                 conn.setLocalTurnActive(true)
@@ -3025,7 +3038,8 @@ class BuddyRepository(val settings: AppSettings) {
             inFlightTurns.add(id)
             var turnConn: AcpConnection? = null
             try {
-                val conn = withContext(Dispatchers.IO) { connection(id) }
+                // 回答确认问题也是续一轮：静默建连，别因 session/load 触发全量拉取。
+                val conn = withContext(Dispatchers.IO) { connection(id, silentLoad = true) }
                 turnConn = conn
                 conn.setLocalTurnActive(true)
                 if (viaResolve) conn.resolve(ask, answer)
@@ -3302,7 +3316,13 @@ class BuddyRepository(val settings: AppSettings) {
         return api.fetchSession(id).also { sessions[id] = it }
     }
 
-    private suspend fun connection(id: String): AcpConnection {
+    /**
+     * @param silentLoad 建连后这次 `session/load` 是否对 UI 静默。
+     *   重启后缓存已秒显、用户发消息才建连的场景传 true：ACP 协议仍要求完整回放，
+     *   但这次回放不该触发拉取动画、也不该用回放快照整份覆盖界面缓存消息。
+     *   reducer 照常收历史保证新消息衔接，仅抑制向 UI 的推送；load 收尾即恢复。
+     */
+    private suspend fun connection(id: String, silentLoad: Boolean = false): AcpConnection {
         // 硬闸：本机会话不走云端 ACP。推理与历史全在本机，这条会话在云端是空的；
         // 建连只会带来两种伤害——回放空历史覆盖界面（publish 现在已经拦了，
         // 这是第二道闸）、以及留下一条永不收尾的长连接。宁可当场报错暴露调用方，
@@ -3319,7 +3339,12 @@ class BuddyRepository(val settings: AppSettings) {
         try {
             withContext(Dispatchers.IO) {
                 conn.open()
+                // 静默建连：load 期间抑制快照与进度推送。必须在 initializeAndLoad
+                // 之前置位——它的收尾（endReplay → publishCoalesced(force)）也在抑制内。
+                conn.suppressPublish = silentLoad
                 conn.initializeAndLoad(settings.historyTimeoutMs)
+                // load 已收尾，恢复推送：此后 prompt 的实时事件照常上屏。
+                conn.suppressPublish = false
             }
         } catch (e: Exception) {
             // 只有「连不上」才算失败；历史没放完由 loadTimedOut 单独表达。
