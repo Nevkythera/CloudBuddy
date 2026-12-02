@@ -161,12 +161,17 @@ fun MessageRow(message: ChatMessage, showThoughts: Boolean, finalAnswer: Boolean
                     shape = RoundedCornerShape(18.dp, 18.dp, 4.dp, 18.dp),
                     modifier = Modifier.widthIn(max = 320.dp)
                 ) {
-                    Text(
-                        text = message.shownText,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
+                    // 用户消息同样支持长按选中并复制：SelectionContainer 接住 Text，
+                    // 系统文本选择菜单（全选/复制）长按即弹。消息文本是本地一次性定型，
+                    // 不走流式分片，不存在 assistant 那边选区跟着重排的问题。
+                    SelectionContainer {
+                        Text(
+                            text = message.shownText,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
                 }
             }
         }

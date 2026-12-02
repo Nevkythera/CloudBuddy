@@ -47,6 +47,16 @@ class AppSettings(context: Context) {
      */
     val sessionStore = SessionStore(java.io.File(context.applicationContext.filesDir, "sessions"))
 
+    /**
+     * 云端会话消息的本地缓存（一个会话一个 JSON，与 [sessionStore] **完全分开**）。
+     *
+     * 为什么不共用 [sessionStore]：仓储的 [isLocalConv] 用 `sessionStore.has(id)` 判断
+     * 一条会话是不是本机推理——把云端历史也写进去，重进时这条云端会话就会被误判成本机，
+     * 跳过 ACP 回放、界面拿不到云端的最新内容。所以云端缓存必须放在独立目录，
+     * 只做「秒显上次看过的历史」用，永远不参与会话类型判定。
+     */
+    val cloudMessageCache = SessionStore(java.io.File(context.applicationContext.filesDir, "cloud_cache"))
+
     /** 模型能力目录的本地缓存（远程刷新后落这里，见 [ModelRegistry]）。 */
     val modelCatalogFile = java.io.File(context.applicationContext.filesDir, "models_dev_slim.json")
 
@@ -574,14 +584,42 @@ class AppSettings(context: Context) {
         return saved == ENGINE_WB || saved == ENGINE_CUSTOM
     }
 
-    /** 会话被删除时把它的模型/引擎选择一起清掉，别留垃圾。 */
+    /**
+     * 会话级「强行放行」：云端显示运行中、但本地流已死且内容久未动时，
+     * 仍允许把新消息发出去（覆盖 confirmIdle 的严格拦截）。默认关。
+     */
+    fun forceRelaxFor(conversationId: String?): Boolean =
+        !conversationId.isNullOrBlank() &&
+            accountValue(FORCE_RELAX_KEY_PREFIX + conversationId) == "1"
+
+    fun setForceRelaxFor(conversationId: String, enabled: Boolean) {
+        if (conversationId.isBlank()) return
+        setAccountValue(FORCE_RELAX_KEY_PREFIX + conversationId, if (enabled) "1" else "0")
+    }
+
+    /** 会话级「跳过检测」：完全跳过云端状态检查，无条件发送。默认关。 */
+    fun forceSendFor(conversationId: String?): Boolean =
+        !conversationId.isNullOrBlank() &&
+            accountValue(FORCE_SEND_KEY_PREFIX + conversationId) == "1"
+
+    fun setForceSendFor(conversationId: String, enabled: Boolean) {
+        if (conversationId.isBlank()) return
+        setAccountValue(FORCE_SEND_KEY_PREFIX + conversationId, if (enabled) "1" else "0")
+    }
+
+    /** 会话被删除时把它的模型/引擎/强制发送偏好一起清掉，别留垃圾。 */
     fun clearConversationPrefs(conversationId: String) {
         if (conversationId.isBlank()) return
         prefs.edit()
             .remove(accountKey(MODEL_KEY_PREFIX + conversationId))
             .remove(accountKey(ENGINE_KEY_PREFIX + conversationId))
+            .remove(accountKey(FORCE_RELAX_KEY_PREFIX + conversationId))
+            .remove(accountKey(FORCE_SEND_KEY_PREFIX + conversationId))
+            .remove(accountKey(CACHE_STAMP_KEY_PREFIX + conversationId))
             .apply()
         unmarkCustomConversation(conversationId)
+        // 云端消息缓存按会话存，删会话时一并清掉，别留孤儿缓存。
+        cloudMessageCache.clear(conversationId)
     }
 
     var themeMode: String
@@ -646,6 +684,33 @@ class AppSettings(context: Context) {
         set(value) = prefs.edit().putInt("history_timeout_sec", value.coerceIn(30, 600)).apply()
 
     val historyTimeoutMs: Long get() = historyTimeoutSec.coerceIn(30, 600) * 1000L
+
+    /**
+     * 云端会话消息缓存（全局开关，默认开）。
+     *
+     * 打开后：云端会话的历史会落一份到 [cloudMessageCache]，重进时先秒显这份缓存，
+     * 再在后台走 ACP 回放、用云端的最新快照覆盖。回放慢或超时时至少能看到上次的内容。
+     * 关闭后：不写缓存、不秒显，完全按原来的云端回放路径走。
+     *
+     * 缓存只影响「显示」，不参与会话类型判定，也不改变发给模型的历史。
+     */
+    var cloudMessageCacheEnabled: Boolean
+        get() = prefs.getBoolean("cloud_message_cache_enabled", true)
+        set(value) = prefs.edit().putBoolean("cloud_message_cache_enabled", value).apply()
+
+    /**
+     * 某条云端会话缓存对应的服务端版本号（Conversation.updatedAt）。
+     *
+     * 打开会话时若服务端 updatedAt 没有超过它，说明缓存就是最新内容，可直接用缓存
+     * 渲染、完全跳过 session/load；超过则必须连云端回放。按账号+会话隔离，持久化，
+     * 这样进程重启后仍能判断缓存是否最新。0 表示「没有可信版本」，需要回放一次。
+     */
+    fun cloudCacheStamp(conversationId: String): Long =
+        accountValue(CACHE_STAMP_KEY_PREFIX + conversationId).toLongOrNull() ?: 0L
+
+    fun setCloudCacheStamp(conversationId: String, stamp: Long) {
+        setAccountValue(CACHE_STAMP_KEY_PREFIX + conversationId, stamp.toString())
+    }
 
     var lastConversation: String
         get() = prefs.getString("last_conversation", "").orEmpty()
@@ -770,6 +835,9 @@ class AppSettings(context: Context) {
 
         private const val MODEL_KEY_PREFIX = "conv_model:"
         private const val ENGINE_KEY_PREFIX = "conv_engine:"
+        private const val FORCE_RELAX_KEY_PREFIX = "conv_force_relax:"
+        private const val FORCE_SEND_KEY_PREFIX = "conv_force_send:"
+        private const val CACHE_STAMP_KEY_PREFIX = "conv_cache_stamp:"
 
         /** 还没建账号时（登录过程中）临时写进这个槽，登录成功后随账号一起被接管。 */
         private const val GUEST_SLOT = "guest"

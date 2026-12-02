@@ -666,6 +666,7 @@ internal fun AppearanceSettingsPage(ui: AppUiState, repo: BuddyRepository, onBac
     var showThoughts by remember { mutableStateOf(repo.settings.showThoughts) }
     var enterSend by remember { mutableStateOf(repo.settings.enterSend) }
     var historyTurns by remember { mutableStateOf(repo.settings.historyTurns) }
+    var cloudCache by remember { mutableStateOf(repo.settings.cloudMessageCacheEnabled) }
 
     SettingsPageScaffold("外观与对话", onBack) { padding ->
         SettingsList(padding) {
@@ -775,6 +776,17 @@ internal fun AppearanceSettingsPage(ui: AppUiState, repo: BuddyRepository, onBac
                         historyTurns = it
                         repo.settings.historyTurns = it
                     }
+                    Divider()
+                    SettingRow(
+                        title = "云端会话消息缓存",
+                        subtitle = "开启后云端会话先在本地存一份：重进时秒显上次内容，再后台同步云端最新对话",
+                        trailing = {
+                            Switch(checked = cloudCache, onCheckedChange = {
+                                cloudCache = it
+                                repo.settings.cloudMessageCacheEnabled = it
+                            })
+                        }
+                    )
                     // 「历史加载超时」不在这里：它只影响云端 ACP 回放（本机会话直接读本地文件，
                     // 不存在回放），所以归到「云端能力」页，跟着云端设置走。
                 }

@@ -52,6 +52,7 @@ import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.UnfoldLess
 import androidx.compose.material.icons.filled.UnfoldMore
@@ -107,6 +108,7 @@ import cn.cloudbuddy.app.ui.components.StatePill
 import cn.cloudbuddy.app.ui.components.StepsGroup
 import cn.cloudbuddy.app.ui.components.windowTimeline
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -261,6 +263,44 @@ fun ChatScreen(
                                 // 菜单不关：用户要能立刻看到开关的变化，而不是点完就消失。
                                 onClick = { repo.setCollapseSteps(!ui.stepsCollapsed) }
                             )
+                            // 两个开关都只作用于当前会话（按会话 id 持久化），默认关。
+                            DropdownMenuItem(
+                                text = { Text("强行放行") },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Filled.KeyboardArrowUp,
+                                        null,
+                                        Modifier.size(18.dp)
+                                    )
+                                },
+                                trailingIcon = {
+                                    Switch(
+                                        checked = ui.forceRelaxSend,
+                                        onCheckedChange = null,
+                                        modifier = Modifier.scale(0.8f)
+                                    )
+                                },
+                                // 菜单不关，便于立刻看到开关变化。
+                                onClick = { repo.setForceRelaxSend(!ui.forceRelaxSend) }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("跳过检测") },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Filled.Send,
+                                        null,
+                                        Modifier.size(18.dp)
+                                    )
+                                },
+                                trailingIcon = {
+                                    Switch(
+                                        checked = ui.forceSendAnyway,
+                                        onCheckedChange = null,
+                                        modifier = Modifier.scale(0.8f)
+                                    )
+                                },
+                                onClick = { repo.setForceSendAnyway(!ui.forceSendAnyway) }
+                            )
                             DropdownMenuItem(
                                 text = { Text("沙箱工作区") },
                                 leadingIcon = { Icon(Icons.Filled.Folder, null, Modifier.size(18.dp)) },
@@ -361,7 +401,10 @@ fun ChatScreen(
         Column(modifier = Modifier.padding(padding).fillMaxSize().imePadding()) {
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when {
-                    ui.loadingConversation -> Column(
+                    // 全屏转圈只在「完全没有消息可显示」时用。缓存秒显时 messages 非空、
+                    // loadingConversation 仍为 true（云端还在拉），这时要显示消息列表，
+                    // 并在其上方叠一个轻量拉取浮层——否则动画会把秒显的缓存整个盖住。
+                    ui.loadingConversation && ui.messages.isEmpty() -> Column(
                         modifier = Modifier.fillMaxSize(),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center
@@ -469,6 +512,50 @@ fun ChatScreen(
                         }
                         item("tail") { Spacer(Modifier.height(8.dp)) }
                     }
+                }
+
+                // 缓存已秒显、云端仍在拉取：在列表顶部叠一个轻量进度浮层，不遮挡消息、
+                // 不拦截触摸。这个动画只表示「正在从云端拉取」，云端回放结束（loadingConversation
+                // 置 false）即消失——与「已从缓存恢复」的提示条是两件事，互不替代。
+                if (ui.loadingConversation && ui.messages.isNotEmpty()) {
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 8.dp),
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.95f),
+                        shadowElevation = 2.dp
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CircularProgressIndicator(
+                                Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                if (ui.historyProgress > 0) {
+                                    "正在从云端拉取 · 已收到 ${ui.historyProgress} 条"
+                                } else {
+                                    "正在从云端拉取最新消息"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 历史提示 5 秒后自动消失；是否属于可消失的「缓存恢复」提示由 repo 内部判定，
+            // 超时警告不会被误清。以 notice 为 key，期间通知变化会自动重启计时。
+            LaunchedEffect(ui.historyNotice) {
+                if (ui.historyNotice != null) {
+                    delay(5_000L)
+                    repo.dismissHistoryNotice()
                 }
             }
 

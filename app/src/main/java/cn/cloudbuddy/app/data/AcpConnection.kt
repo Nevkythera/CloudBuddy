@@ -282,6 +282,13 @@ class AcpConnection(
      * @return true 表示 load 正常返回；false 表示等到超时（历史可能不完整）。
      */
     fun initializeAndLoad(timeoutMs: Long = 90_000L): Boolean {
+        // 缓存**只做 UI 秒显占位**（由 BuddyRepository.openConversation 直接写进界面），
+        // 绝不注入 reducer、不吞回放、不提前判定 loadDone。旧实现在这里 seedHistory +
+        // ignoreReplayEvents=true + loadDone=true，等于把缓存当成「云端已下载完毕」，
+        // session/load 的历史被整段吞掉，执行中会话正在产生的新消息也一起丢——用户看到
+        // 的就是「历史显示了，但新消息永远不来」。
+        // 现在让 session/load 完整回放：回放期间 reducer 从空开始接收云端事件，界面继续
+        // 显示秒显的缓存占位；回放结束，上层用 reducer 的云端完整快照整体替换占位。
         val complete = try {
             rpc(
                 "initialize",
@@ -302,6 +309,8 @@ class AcpConnection(
                 )
                 true
             } catch (_: SocketTimeoutException) {
+                // 超时 = 历史可能没放完。缓存不是真相、只是占位，所以照实标记超时，
+                // 让上层显示提示并保留缓存，用户可点「重新载入」重试。
                 loadTimedOut = true
                 false
             }
@@ -311,8 +320,8 @@ class AcpConnection(
             // 这里只负责「回放这一段结束」，连接是否可用仍由调用方判断。
             loadDone = true
             endReplay()
+            publishCoalesced(force = true)
         }
-        publishCoalesced(force = true)
         return complete
     }
 

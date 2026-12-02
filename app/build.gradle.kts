@@ -35,11 +35,11 @@ android {
         applicationId = "cn.cloudbuddy.app"
         minSdk = 26
         targetSdk = 35
-        // 版本号是「发布序号」，不是「改了多少次」：上一个正式 release 是 v1.6.1
-        // （versionCode 40，tag 在 8fe3800），所以这一版就是 1.6.2 / 41。
-        // 一次发布里攒多少修复都只前进一位；没打 tag 的提交不算版本。
-        versionCode = 41
-        versionName = "1.6.2"
+        // 版本号是「发布序号」，不是「改了多少次」：上一个正式 release 是 v1.6.2
+        // （versionCode 41），这是本地 fork（加了会话级强制发送开关），前进一位到 42。
+        // fork 版用 -fork 后缀与上游正式版区分，避免覆盖安装时难以辨认。
+        versionCode = 42
+        versionName = "1.6.3-fork"
         vectorDrawables { useSupportLibrary = true }
     }
 

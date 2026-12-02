@@ -102,6 +102,13 @@ data class AppUiState(
     /** 折叠方式（整轮 / 只折思考与工具）。 */
     val foldMode: FoldMode = FoldMode.WHOLE,
     /**
+     * 会话级「强行放行」：云端显示运行中但流已死、内容久未动时仍允许发送。
+     * 只作用于当前会话，切会话时从偏好重新载入。
+     */
+    val forceRelaxSend: Boolean = false,
+    /** 会话级「跳过检测」：完全跳过云端状态检查，无条件发送。只作用于当前会话。 */
+    val forceSendAnyway: Boolean = false,
+    /**
      * 启动时连不上服务器，但本地凭据还在：直接进主页，不弹错误、不踢回登录页。
      */
     val offline: Boolean = false,
@@ -632,20 +639,27 @@ class BuddyRepository(val settings: AppSettings) {
      * 重进会话后这条流已经不推了，光等 `updatedAt` 前进永远等不到——用户看到的就是
      * 「工具调用进行中重进，之后的消息一条都刷不出来」。这种情况按退避定期重放历史。
      */
-    private fun scheduleResync(id: String, remote: Conversation) {
+    /**
+     * @param force 打开执行中会话时，服务端那个「没有 prompt 在途」的默认终态会令
+     *   shouldResync/catchUp 双双落空、退避又把补历史挡住。此时强制拉一次，确保正在产生的
+     *   新消息能上屏；只绕过内容/退避判断，仍尊重 [resyncing] 与当前会话校验。
+     */
+    private fun scheduleResync(id: String, remote: Conversation, force: Boolean = false) {
         if (resyncing) return
         if (_ui.value.activeId != id || hasLiveTurn(id)) return
-        val alive = streamAlive(id)
-        val newContent = StateReconciler.shouldResync(remote.updatedAt, syncedAt[id] ?: 0L, remote.state)
-        val catchUp = !alive && (StateReconciler.isActive(remote.state) || openTurn(id))
-        if (!newContent && !catchUp) return
-        val now = System.currentTimeMillis()
-        if (now - lastResyncAt < resyncGap) return
+        if (!force) {
+            val alive = streamAlive(id)
+            val newContent = StateReconciler.shouldResync(remote.updatedAt, syncedAt[id] ?: 0L, remote.state)
+            val catchUp = !alive && (StateReconciler.isActive(remote.state) || openTurn(id))
+            if (!newContent && !catchUp) return
+            val now = System.currentTimeMillis()
+            if (now - lastResyncAt < resyncGap) return
+        }
         resyncing = true
         scope.launch {
             val ok = runCatching { silentResync(id) }.getOrDefault(false)
             lastResyncAt = System.currentTimeMillis()
-            resyncGap = if (ok) {
+            resyncGap = if (force || ok) {
                 (resyncGap * 3 / 2).coerceAtMost(RESYNC_MAX_GAP)
             } else {
                 (resyncGap * 2).coerceAtMost(RESYNC_MAX_GAP)
@@ -690,8 +704,15 @@ class BuddyRepository(val settings: AppSettings) {
                 historyProgress = 0
             )
         }
-        syncedAt[id] = runCatching { api.batchGet(listOf(id)).firstOrNull()?.updatedAt }
+        val freshAt = runCatching { api.batchGet(listOf(id)).firstOrNull()?.updatedAt }
             .getOrNull() ?: System.currentTimeMillis()
+        syncedAt[id] = freshAt
+        // 补历史拿到的也是云端最新快照：同步进缓存并推进版本戳，这样下次打开能直接
+        // 命中缓存、不必再回放一遍。会话已终结才写（执行中的中间态不该污染缓存）。
+        if (!StateReconciler.isActive(snap.state) && freshAt > 0L) {
+            cacheCloudMessages(id, snap.messages)
+            settings.setCloudCacheStamp(id, freshAt)
+        }
         return true
     }
 
@@ -699,21 +720,24 @@ class BuddyRepository(val settings: AppSettings) {
      * 打开会话后立刻对一次账：`session/load` 的重放收尾会把「执行中」压成 IDLE，
      * 而云端可能正被另一台设备驱动。这一步决定输入栏是发送还是暂停。
      */
-    private suspend fun reconcileAfterOpen(id: String) {
+    private suspend fun reconcileAfterOpen(id: String, runningNow: Boolean = false) {
         val fetched = runCatching { api.batchGet(listOf(id)) }.getOrNull()?.firstOrNull() ?: return
         syncedAt[id] = fetched.updatedAt
         if (_ui.value.activeId != id) return
-        // 服务端记录若是滞留的「运行中」，打开时就清掉：否则输入栏直接变成「停止」，
-        // 用户面对的是一个早就不存在的任务（1.4.0 线上反馈）。
-        val remote = settleIfStale(id, fetched)
+        // 打开会话这一刻绝不做「滞留自愈」：本地刚建连，必然没有在途轮次、也没有事件在流，
+        // settleIfStale 的 shouldHeal 会把一条真在跑的长任务当成僵尸 load+cancel 掉，
+        // 状态随即被写成「已完成」，并且不再补历史——正是「打开执行中的会话却是完成态、
+        // 新消息也不来」的元凶。滞留清理交给列表页 scheduleHeal 和发送前 confirmIdle。
+        val remote = fetched
         val current = _ui.value
         if (current.activeId != id) return
         val action = StateReconciler.decide(current.state, remote.state, hasLiveTurn(id))
-        // 回放结束时这轮还挂着未完成工具、而服务端已经报终态：多半是「没有 prompt 在途」
-        // 的默认上报，不是真跑完。此刻采纳会把角标写成「已完成」，还挡住后面的补历史。
-        val suspectEnd = openTurn(id) && !StateReconciler.isActive(remote.state)
-        // 刚载入完，消息是最新的：只采纳状态，不再触发一次重建。
-        if (action != StateReconciler.Action.NONE && !suspectEnd) {
+        // 打开时判定在执行、或回放停在未完成工具上，而服务端此刻报了终态：多半是
+        // 「当前没有 prompt 在途」的默认上报，不是真跑完。采纳它会把角标写成「已完成」，
+        // 更糟的是据此不再补历史、正在产生的新消息永远上不了屏。
+        // 这种情况保留运行态并强制补一次历史；真跑完时下一轮补历史会自然收敛到终态。
+        val suspectedFakeEnd = (runningNow || openTurn(id)) && !StateReconciler.isActive(remote.state)
+        if (action != StateReconciler.Action.NONE && !suspectedFakeEnd) {
             synchronized(uiLock) {
                 val cur = _ui.value
                 if (cur.activeId == id) {
@@ -724,12 +748,12 @@ class BuddyRepository(val settings: AppSettings) {
                 }
             }
         }
-        // 复用的连接可能早就不推事件了（在列表页停留过、或在会话间来回切）：
-        // 打开时立刻补一次历史，别让用户看到几分钟前的旧内容。
+        // 补历史：复用的连接可能早就不推事件了，执行中的会话要立刻拉一次把新消息捞回来。
+        // 假终态也算——否则服务端那个默认上报会把补历史的路一起堵死。
         if (!streamAlive(id) && !hasLiveTurn(id) &&
-            (StateReconciler.isActive(remote.state) || openTurn(id))
+            (suspectedFakeEnd || StateReconciler.isActive(remote.state) || openTurn(id))
         ) {
-            scheduleResync(id, remote)
+            scheduleResync(id, remote, force = suspectedFakeEnd)
         }
     }
 
@@ -741,8 +765,19 @@ class BuddyRepository(val settings: AppSettings) {
      * 1.4.1：拒绝之前先做一次自愈（load + cancel）。用户实测「旧客户端加载完历史就正常」，
      * 那是旧版本地把 running 擦掉了，服务端状态位并没有跟着变；新版采纳远端，于是重进
      * 多少次都还是「运行中」。所以清不掉时不再永久拦截——见下面的降级放行。
+     *
+     * 会话级两开关（按目标会话 id 读，协程期间切会话也不受影响）：
+     * - 「跳过检测」[AppSettings.forceSendFor]：最高优先级，连云端状态都不查，直接放行；
+     * - 「强行放行」[AppSettings.forceRelaxFor]：仅放开下面的降级放行——云端显示运行中
+     *   但流已死、内容久未动时仍允许发送；关闭时只要云端仍 active 就严格拦截。
+     * 两者默认都关，即默认行为是严格拦截（与上面 1.4.1 的自动降级相反）。
      */
     private suspend fun confirmIdle(id: String): Boolean {
+        // 「跳过检测」：按目标会话读，无条件放行，交给服务端去裁决这条 prompt。
+        if (settings.forceSendFor(id)) {
+            _events.tryEmit("已强制发送，fxxkworkbuddy \nTvT")
+            return true
+        }
         val fetched = runCatching { api.batchGet(listOf(id)) }.getOrNull()?.firstOrNull() ?: return true
         val remote = settleIfStale(id, fetched)
         if (!StateReconciler.isActive(remote.state)) {
@@ -750,15 +785,19 @@ class BuddyRepository(val settings: AppSettings) {
             if (StateReconciler.isActive(fetched.state)) _events.tryEmit("已清理该会话滞留的运行状态")
             return true
         }
-        // 还是 running：只有「本地还在收事件」或「内容最近还在动」才算真在跑。
-        // 两样都没有就不能再拦——状态位不可信时把用户永久锁在门外，比塞错一轮更糟：
-        // 真在跑的话服务端会自己拒绝这条 prompt，错误会照实显示出来。
+        // 云端仍 active：「强行放行」关闭时一律严格拦截，不做任何降级。
+        if (!settings.forceRelaxFor(id)) {
+            applyIfActive(id) { copy(state = remote.state, sending = false) }
+            return false
+        }
+        // 「强行放行」开启：沿用 1.4.1 的降级口径——只有「本地还在收事件」或
+        // 「内容最近还在动」才算真在跑并拦截；两样都没有就强制放行。
         val moving = System.currentTimeMillis() - remote.updatedAt < StateReconciler.HEAL_IDLE_MS
         if (streamAlive(id) || moving) {
             applyIfActive(id) { copy(state = remote.state, sending = false) }
             return false
         }
-        _events.tryEmit("云端状态位仍显示运行中，已强制发送")
+        _events.tryEmit("已强制发送，fxxkworkbuddy \nTvT")
         return true
     }
 
@@ -1279,6 +1318,16 @@ class BuddyRepository(val settings: AppSettings) {
         _ui.value = _ui.value.copy(connectorAuth = null)
     }
 
+    /**
+     * 清掉「已从本地缓存恢复历史」的临时提示。只在通知确实还是这条时清，
+     * 避免把后来覆盖上来的超时警告（HISTORY_TIMEOUT_NOTICE）误删。
+     */
+    fun dismissHistoryNotice() {
+        if (_ui.value.historyNotice == CACHE_SYNC_NOTICE) {
+            _ui.value = _ui.value.copy(historyNotice = null)
+        }
+    }
+
     /** 把异常翻译成一句人话：HTTP 404 说明这个账号/站点没有该接口，比「空列表」有用得多。 */
     private fun describe(error: Throwable): String = when (error) {
         is CloudException -> error.message ?: "请求失败"
@@ -1680,6 +1729,20 @@ class BuddyRepository(val settings: AppSettings) {
         _ui.value = _ui.value.copy(stepsCollapsed = collapsed, stepsExpanded = emptyMap())
     }
 
+    /** 切换当前会话的「强行放行」（云端卡在运行中时仍允许发送）。按会话持久化。 */
+    fun setForceRelaxSend(enabled: Boolean) {
+        val id = _ui.value.activeId ?: return
+        settings.setForceRelaxFor(id, enabled)
+        _ui.value = _ui.value.copy(forceRelaxSend = enabled)
+    }
+
+    /** 切换当前会话的「跳过检测」（无条件发送）。按会话持久化。 */
+    fun setForceSendAnyway(enabled: Boolean) {
+        val id = _ui.value.activeId ?: return
+        settings.setForceSendFor(id, enabled)
+        _ui.value = _ui.value.copy(forceSendAnyway = enabled)
+    }
+
     fun selectModel(id: String) {
         val clean = id.trim()
         if (clean.isEmpty()) return
@@ -1839,11 +1902,14 @@ class BuddyRepository(val settings: AppSettings) {
                 settings.modelFor(null)
             },
             engine = kind,
-            stepsExpanded = emptyMap()
+            stepsExpanded = emptyMap(),
+            // 草稿还没有会话 id，两个强制发送开关一律关；建会话后再按 id 载入。
+            forceRelaxSend = false,
+            forceSendAnyway = false
         )
     }
 
-    suspend fun openConversation(id: String) {
+    suspend fun openConversation(id: String, forceReload: Boolean = false) {
         // 会话类型（云端 / 本机）建出来就固定了，之后只读不改：`kindOf` 对没有归属
         // 记录的老会话一律按云端算，避免用户把默认引擎改成自定义后，几十条云端老会话
         // 被集体误判成本地。
@@ -1876,7 +1942,10 @@ class BuddyRepository(val settings: AppSettings) {
             // 拿云端模型 ID 去请求第三方端点只会得到一句 404。
             selectedModel = if (local) settings.customModelFor(id) else settings.modelFor(id),
             engine = convKind,
-            stepsExpanded = emptyMap()
+            stepsExpanded = emptyMap(),
+            // 两个强制发送开关按会话从偏好载入，不跟随上一条会话。
+            forceRelaxSend = settings.forceRelaxFor(id),
+            forceSendAnyway = settings.forceSendFor(id)
         )
         settings.lastConversation = id
         // 本机会话：推理跑在本机，云端那条会话是空的，靠 ACP 回放只会得到一片空白。
@@ -1889,6 +1958,56 @@ class BuddyRepository(val settings: AppSettings) {
             restoreCustomConversation(id)
             return
         }
+        // 云端会话：先问服务端这条会话此刻是不是「正在执行」。
+        // 缓存有两种用途：
+        // - 已确认是最新（缓存版本戳 >= 服务端 updatedAt）→ 直接用它渲染，**完全不连云端、
+        //   不跑 session/load、不开拉取动画**。这正是「缓存已是最新还去拉消息」的根治。
+        // - 缓存存在但可能过期 → 秒显占位，同时后台走完整回放，用云端快照整体替换。
+        // 执行中的会话一律走回放（新消息正在产生，缓存恒定是旧快照）。
+        val remoteNow = runCatching { api.batchGet(listOf(id)) }.getOrNull()?.firstOrNull()
+        val runningNow = (remoteNow != null && StateReconciler.isActive(remoteNow.state)) ||
+            StateReconciler.isActive(_ui.value.conversations.firstOrNull { it.id == id }?.state) ||
+            hasLiveTurn(id) || streamAlive(id) || openTurn(id)
+        // 只有在「明确查到服务端、且它已终结」时才敢用缓存：
+        // - 服务端说在跑 → 缓存是旧快照，必须走完整回放；
+        // - 服务端没查到（网络抖动）→ 无法证明任务已结束，同样走完整回放，别拿缓存赌。
+        val canUseCache = !forceReload && !runningNow && remoteNow != null
+        val cached = if (canUseCache) cachedHistoryFor(id) else emptyList()
+
+        // 缓存是否就是云端最新：服务端给了可信 updatedAt、且没超过缓存写入时记录的版本戳。
+        // updatedAt <= 0 视为不可信（服务端没给时间），保守走回放。
+        val cacheStamp = settings.cloudCacheStamp(id)
+        val remoteUpdatedAt = remoteNow?.updatedAt ?: 0L
+        val cacheIsFresh = cached.isNotEmpty() && remoteUpdatedAt > 0L &&
+            remoteUpdatedAt <= cacheStamp
+        if (cacheIsFresh) {
+            // 缓存即最新真相：直接渲染，不开连接、不开拉取动画。状态和产物取会话列表里
+            // 服务端权威的那条（缓存只存消息，不存 artifacts/ask）。同步水位推进到本次版本，
+            // 避免随后的对账又把这条会话当成「有新内容」触发一次补历史。
+            val remoteConv = _ui.value.conversations.firstOrNull { it.id == id }
+            syncedAt[id] = remoteUpdatedAt
+            _ui.value = _ui.value.copy(
+                messages = cached,
+                artifacts = remoteConv?.artifacts ?: _ui.value.artifacts,
+                ask = remoteConv?.ask,
+                error = remoteConv?.error,
+                state = remoteNow?.state ?: TurnState.IDLE,
+                loadingConversation = false,
+                historyProgress = 0,
+                historyNotice = null,
+                activeTitle = remoteConv?.title ?: _ui.value.activeTitle
+            )
+            return
+        }
+
+        if (cached.isNotEmpty()) {
+            // 缓存可能是旧版：秒显占位，但**不**关拉取动画——它只表示「正在从云端拉取」，
+            // 必须一直转到 onSuccess/onFailure。UI 层已让消息列表与顶部浮层动画共存。
+            _ui.value = _ui.value.copy(
+                messages = cached,
+                historyNotice = CACHE_SYNC_NOTICE
+            )
+        }
         val result = runCatching {
             withContext(Dispatchers.IO) { connection(id) }
         }
@@ -1896,25 +2015,51 @@ class BuddyRepository(val settings: AppSettings) {
             // 期间用户可能已经切走，回放慢的时候尤其容易撞上。
             if (_ui.value.activeId != id) return@onSuccess
             val snap = conn.snapshot()
+            // session/load 的回放收尾（finishReplay）会把「执行中」一律收敛成 IDLE。若服务端
+            // 此刻明确在跑，这个 IDLE 就是假的——直接采信会让角标闪成「已完成」、暂停按钮消失，
+            // 后面补历史的判断也跟着失效。这里用打开时拿到的服务端权威状态兜住。
+            // 仅当「打开时判定在执行 + 服务端明确 active + 回放给的是非 active」三者同时成立时
+            // 才纠正，避免把本地刚跑完那一轮的 DONE 误拉回 RUNNING。
+            val openState = if (runningNow && remoteNow != null &&
+                StateReconciler.isActive(remoteNow.state) && !StateReconciler.isActive(snap.state)
+            ) remoteNow.state else snap.state
+            // 回放超时 = 历史可能没放完，reducer 里只是一份部分快照，可能比缓存占位还少。
+            // 这种情况保留缓存、提示超时，让用户点「重新载入」重来；绝不用部分快照覆盖占位。
+            // 正常放完时 snap.messages 是云端最新真相，整体替换掉「已下载部分」的缓存占位。
+            val timedOut = conn.loadTimedOut
             _ui.value = _ui.value.copy(
                 loadingConversation = false,
                 historyProgress = 0,
-                historyNotice = if (conn.loadTimedOut) HISTORY_TIMEOUT_NOTICE else null,
-                messages = snap.messages,
+                historyNotice = if (timedOut) HISTORY_TIMEOUT_NOTICE
+                    else if (cached.isNotEmpty()) CACHE_SYNC_NOTICE else null,
+                messages = if (timedOut && cached.isNotEmpty()) cached else snap.messages,
                 artifacts = snap.artifacts,
-                state = snap.state,
+                state = openState,
                 ask = snap.ask,
                 error = snap.error,
                 activeTitle = _ui.value.conversations.firstOrNull { it.id == id }?.title ?: _ui.value.activeTitle
             )
+            // 回放拿到的完整快照就是最新真相，回写缓存供下次秒显。
+            // 用 replace 整份替换（不是 append），避免旧缓存残留导致消息重复。
+            // 三种情况不写：执行中的会话（快照可能停在任务中途，由这一轮结束时的收尾回写）；
+            // 回放超时（部分快照会污染缓存）；以及正在执行时不回写。
+            if (!runningNow && !timedOut) {
+                cacheCloudMessages(id, snap.messages)
+                // 绑定这份缓存对应的服务端版本：用打开时查到的 updatedAt（保守值）。
+                // 宁可偏小——下次打开会多校验/回放一次，也绝不偏大导致新消息被缓存挡住。
+                if (remoteUpdatedAt > 0L) settings.setCloudCacheStamp(id, remoteUpdatedAt)
+            }
+
             // 重放收尾一律把「执行中」压成 IDLE，但云端可能正被别的设备驱动着。
             // 这一次对账决定输入栏是发送还是暂停，也决定要不要补后续输出。
-            reconcileAfterOpen(id)
+            reconcileAfterOpen(id, runningNow)
         }.onFailure { failure ->
             if (_ui.value.activeId != id) return@onFailure
             _ui.value = _ui.value.copy(
                 loadingConversation = false,
                 historyProgress = 0,
+                // 同步没成功，撤掉「正在同步」的提示；已秒显的缓存仍保留，只是不再是最新。
+                historyNotice = null,
                 error = readable(failure),
                 state = TurnState.FAILED
             )
@@ -1929,7 +2074,13 @@ class BuddyRepository(val settings: AppSettings) {
      */
     suspend fun reloadConversation(id: String) {
         connections.remove(id)?.close()
-        openConversation(id)
+        // 「重新载入」是用户主动要求对齐云端最新：清空已缓存部分，走完整的 session/load 回放。
+        // 必须 clear 而不只是 forceReload——否则累积合并会把云端已删除的消息当幽灵留下，
+        // 而且旧缓存里的内容也不是这次「完整拉取」该有的起点。
+        if (settings.cloudMessageCacheEnabled && !isLocalConv(id)) {
+            settings.cloudMessageCache.clear(id)
+        }
+        openConversation(id, forceReload = true)
     }
 
     fun closeConversation() {
@@ -2014,6 +2165,16 @@ class BuddyRepository(val settings: AppSettings) {
                 turnId?.let { inFlightTurns.remove(it) }
                 if (_ui.value.activeId == targetId) _ui.value = _ui.value.copy(sending = false)
                 runCatching { refreshConversations() }
+                // 一轮聊完，把云端最新 updatedAt 记进缓存版本戳：这样下一轮结束回写的
+                // 缓存能被判定为「已是最新」，重进这条会话就直接跳过 session/load。
+                turnId?.let { tid ->
+                    if (!isLocalConv(tid)) {
+                        val stamp = runCatching {
+                            api.batchGet(listOf(tid)).firstOrNull()?.updatedAt
+                        }.getOrNull() ?: _ui.value.conversations.firstOrNull { it.id == tid }?.updatedAt
+                        if (stamp != null && stamp > 0L) settings.setCloudCacheStamp(tid, stamp)
+                    }
+                }
             }
         }
     }
@@ -3231,6 +3392,9 @@ class BuddyRepository(val settings: AppSettings) {
         // 记下「刚刚收尾」的时刻：对账据此给服务端一个收敛窗口（见 SETTLE_MS）。
         if (StateReconciler.isActive(current.state) && !StateReconciler.isActive(snapshot.state)) {
             lastTurnEndAt = System.currentTimeMillis()
+            // 一轮刚结束、消息稳定：回写缓存，这样即使随后进程被杀，
+            // 下次进这条会话也能秒显到刚聊完的内容（而不是上次打开时的旧快照）。
+            cacheCloudMessages(id, snapshot.messages)
         }
 
         // 会话列表只关心状态角标 / 产物 / 待确认，纯文本分片不该重建它，
@@ -3271,6 +3435,90 @@ class BuddyRepository(val settings: AppSettings) {
         if (unchanged) return
 
         _ui.value = next
+    }
+
+    /**
+     * 把云端会话的消息快照写进本地缓存（供下次秒显）。
+     *
+     * 协议层 session/load 每次都完整回放历史，快照就是当前「已从云端下载到的全部」；
+     * 缓存内容取它的最近 limit 轮，达到上限后即稳定——这就是「累积完整」。关键是**去重**：
+     * openConversation 收尾与 publish 收尾是两处调用，快照一字未变时绝不重复写盘。
+     * 剪裁只在写入端按 limit 取最近轮，读取端永不因超轮数 clear（见 [cachedHistoryFor]），
+     * 所以缓存只会增长到上限并保持，不会「写满→删掉→重拉→越变越少」。
+     *
+     * 只在「缓存开关开 + 云端会话」时写；本机会话一律不写——它们的历史已经在
+     * [AppSettings.sessionStore] 里，再往云端缓存写一份既浪费又可能被 [isLocalConv] 误读。
+     * 写盘交给 [SessionStore] 的单线程队列，不阻塞 UI；失败静默，缓存坏了不该影响对话。
+     */
+    private fun cacheCloudMessages(id: String, messages: List<ChatMessage>) {
+        if (!settings.cloudMessageCacheEnabled) return
+        if (isLocalConv(id)) return
+        if (messages.isEmpty()) return
+
+        val limit = settings.historyTurns
+        val toStore = (if (limit > 0) trimRecentTurns(messages, limit) else messages)
+            .map { StoredMessage.of(it) }
+
+        val existing = runCatching { settings.cloudMessageCache.messages(id) }.getOrDefault(emptyList())
+        // 累积「只增不减」：回放偶尔只拿到部分历史（竞态/超时边缘），快照就成了上次的
+        // 子集。此时若照写，缓存会越变越少——正是「需要缓存的消息减少了」。谁更全用谁：
+        // 快照覆盖缓存 → 写快照（累积了新消息）；缓存覆盖快照 → 保留缓存（不回退）。
+        val merged = when {
+            existing.isEmpty() -> toStore
+            idCovers(toStore, existing) -> toStore
+            idCovers(existing, toStore) -> existing
+            else -> toStore // 内容分叉（极少见）：以云端快照为准
+        }
+        // 内容一字未变就不写盘：at 是写盘时间会变，比较时抹掉，只比对真正的内容。
+        // 这是「已经缓存了最新数据还重新缓存」的根治——两处调用第二处会直接返回。
+        if (sameCachedContent(existing, merged)) return
+        runCatching { settings.cloudMessageCache.replace(id, merged) }
+    }
+
+    /** full 是否完整包含 part 的全部消息 id（用于判断哪份缓存更全）。 */
+    private fun idCovers(full: List<StoredMessage>, part: List<StoredMessage>): Boolean {
+        if (full.size < part.size) return false
+        val ids = full.map { it.id }.toHashSet()
+        return part.all { it.id in ids }
+    }
+
+    /** 两份缓存内容是否一致（忽略写盘时间 at，只比对会显示在界面上的字段）。 */
+    private fun sameCachedContent(a: List<StoredMessage>, b: List<StoredMessage>): Boolean {
+        if (a.size != b.size) return false
+        for (i in a.indices) {
+            if (a[i].copy(at = 0L, id = "") != b[i].copy(at = 0L, id = "")) return false
+        }
+        return true
+    }
+
+    /** 按「用户提问」计轮，只保留最近 [limit] 轮（连同每轮的中间消息），头部对齐到一轮的提问。 */
+    private fun trimRecentTurns(messages: List<ChatMessage>, limit: Int): List<ChatMessage> {
+        if (limit <= 0) return messages
+        var turns = 0
+        for (i in messages.indices.reversed()) {
+            if (messages[i].role == ChatRole.USER) {
+                turns++
+                if (turns >= limit) return messages.drop(i)
+            }
+        }
+        return messages
+    }
+
+    /**
+     * 读取云端会话缓存，供 [openConversation] 秒显。
+     *
+     * 「一次性加载对话轮数」是界面的渲染窗口：缓存如果比这个窗口还长，只在**显示**时
+     * 截到最近 limit 轮，绝不删缓存文件——缓存是「已下载部分」，删了下次就得整段重拉，
+     * 正是「写满→删掉→重拉→消息变少」空转的根源。historyTurns <= 0 表示「全部」。
+     */
+    private fun cachedHistoryFor(id: String): List<ChatMessage> {
+        if (!settings.cloudMessageCacheEnabled) return emptyList()
+        if (isLocalConv(id)) return emptyList()
+        val stored = runCatching { settings.cloudMessageCache.messages(id) }.getOrDefault(emptyList())
+        if (stored.isEmpty()) return emptyList()
+        val limit = settings.historyTurns
+        val all = stored.map { it.toChatMessage() }
+        return if (limit > 0) trimRecentTurns(all, limit) else all
     }
 
     /** 把本地附件送进沙箱，让云端 agent 直接用路径读写；失败时退回内联内容块。 */
@@ -3388,6 +3636,9 @@ class BuddyRepository(val settings: AppSettings) {
         /** 回放超时后的提示：说清「已显示的部分仍可用」，并给出重试入口。 */
         const val HISTORY_TIMEOUT_NOTICE =
             "历史记录未全部载入（云端回放超时），当前显示的是已经收到的部分"
+
+        /** 从本地缓存恢复历史时的提示：说明这段历史来自本机缓存，不是刚拉的云端。 */
+        const val CACHE_SYNC_NOTICE = "已从本地缓存恢复历史"
 
         /** 补历史的最小间隔；持续在跑时按倍数退避，最长 [RESYNC_MAX_GAP]。 */
         const val RESYNC_MIN_GAP = 8_000L

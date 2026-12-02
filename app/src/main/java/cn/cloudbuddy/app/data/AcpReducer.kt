@@ -282,6 +282,8 @@ class AcpReducer(private val sessionId: String, private val conversationId: Stri
         val cb = meta?.optJSONObject("codebuddy.ai")
         val history = replaying || meta?.optString("codebuddy.ai/mode") == "history" || cb?.optString("mode") == "history"
         if (meta?.optBoolean("codebuddy.ai/isSubAgent") == true || cb?.optBoolean("isSubAgent") == true) return false
+        // 缓存只做 UI 秒显占位，从不注入 reducer：session/load 的历史照常逐条归约，
+        // 回放结束后的完整快照会整体替换界面上的占位。不再有「吞掉回放」的开关。
 
         val role = when (kind) {
             "user_message_chunk" -> ChatRole.USER
