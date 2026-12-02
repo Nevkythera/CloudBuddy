@@ -4,12 +4,13 @@
 >
 > - **上游原项目**：[silverwolf-lv9999/CloudBuddy](https://github.com/silverwolf-lv9999/CloudBuddy)
 >   （本仓库为其 Fork，由 `Nevkythera` 维护；原作者与贡献者的版权归原项目所有）。
-> - **代码基线**：基于上游 **1.6.3** 版本（MIT 许可时期）分叉，不含上游 1.7.0 起引入的
->   GPL-3.0 本地 Agent 框架代码。本仓库的改动包括下拉刷新合并逻辑修复、Material 3 Expressive
->   界面升级与构建工具链升级，详见提交历史。
-> - **许可证**：本仓库延续上游 1.6.x 基线的 **MIT 许可**（见 [LICENSE](LICENSE)）。
->   上游自 1.7.0 起因移植 GPL-3.0 的 DSH-Watch 代码而改用 GPL-3.0；若你上游同步到 1.7.0+
->   的代码，须按上游的 GPL-3.0 条款处理，不得与本仓库的 MIT 基线混用。
+> - **代码基线**：基于上游**最后一个 release `v1.6.2`**（2026-11-26）分叉。应用内显示的
+>   `1.6.3` 是转交前在本仓库自改的版本号，并非上游发布版本。本仓库的改动包括下拉刷新合并
+>   逻辑修复、Material 3 Expressive 界面升级与构建工具链升级，详见提交历史。
+> - **许可证**：本仓库采用 **GPL-3.0**（见 [LICENSE](LICENSE)），与原项目现行协议一致。
+>   上游许可证沿革：首个公开版本（1.0.10）至 `v1.6.2` 为 **MIT**；自 2026-12-02 的
+>   `feat(agent): 本地 agent 框架按 DSH-Watch 重写` 提交（`5ad347d`）起改为 **GPL-3.0**，
+>   此后一直保持 GPL-3.0（上游并无 `v1.7.0` 这个 release tag）。
 > - **合规提示**：本项目仅供个人学习与自己账号的客户端替换使用，请遵守 WorkBuddy 服务条款；
 >   不内置任何账号、密钥或代理，不收集或上报用户数据。
 
@@ -373,7 +374,12 @@ app/src/full、app/src/base 是档位差异源集：本机 agent（Koog）、第
 ## 许可与 Fork 说明
 
 本仓库是 [silverwolf-lv9999/CloudBuddy](https://github.com/silverwolf-lv9999/CloudBuddy) 的 Fork，
-基于上游 1.6.3（MIT 许可时期）分叉，延续 **MIT 许可**，全文见 [LICENSE](LICENSE)。
-上游自 1.7.0 起因移植 GPL-3.0 的 [DSH-Watch](https://github.com/dsdzm/DSH-Watch) 本地 Agent 框架
-而改用 GPL-3.0；本 Fork 不含该部分代码，故仍按 MIT 分发。若日后同步上游 1.7.0+ 的代码，
-须一并切换至 GPL-3.0 并保留上游 NOTICE 中的原始版权声明，不得与本仓库的 MIT 基线混用。
+基于上游最后一个 release `v1.6.2` 分叉；应用内显示的 `1.6.3` 为转交前在本仓库自改的版本号，
+并非上游发布版本。本仓库采用 **GPL-3.0** 分发，全文见 [LICENSE](LICENSE)，与原项目现行协议一致。
+
+许可证沿革（据上游 git 提交记录核实）：上游自首个公开版本 1.0.10 起至 `v1.6.2` 采用 **MIT**；
+自 2026-12-02 的 `feat(agent): 本地 agent 框架按 DSH-Watch 重写` 提交（`5ad347d`）起改为
+[GPL-3.0](https://www.gnu.org/licenses/gpl-3.0.html)，移植了 GPL-3.0 的
+[DSH-Watch](https://github.com/dsdzm/DSH-Watch) 本地 Agent 框架代码，此后 main 分支一直保持
+GPL-3.0。需注意：上游并无 `v1.7.0` 这个 release tag，最后的正式 tag 是 `v1.6.2`。
+若日后同步上游 agent 重写之后的代码，请一并保留上游 NOTICES 中的原始版权声明。
