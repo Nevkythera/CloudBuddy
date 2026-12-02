@@ -722,7 +722,11 @@ class BuddyRepository(val settings: AppSettings) {
      * 打开会话后立刻对一次账：`session/load` 的重放收尾会把「执行中」压成 IDLE，
      * 而云端可能正被另一台设备驱动。这一步决定输入栏是发送还是暂停。
      */
-    private suspend fun reconcileAfterOpen(id: String, runningNow: Boolean = false) {
+    private suspend fun reconcileAfterOpen(
+        id: String,
+        runningNow: Boolean = false,
+        justLoaded: Boolean = false
+    ) {
         val fetched = runCatching { api.batchGet(listOf(id)) }.getOrNull()?.firstOrNull() ?: return
         syncedAt[id] = fetched.updatedAt
         if (_ui.value.activeId != id) return
@@ -752,7 +756,11 @@ class BuddyRepository(val settings: AppSettings) {
         }
         // 补历史：复用的连接可能早就不推事件了，执行中的会话要立刻拉一次把新消息捞回来。
         // 假终态也算——否则服务端那个默认上报会把补历史的路一起堵死。
-        if (!streamAlive(id) && !hasLiveTurn(id) &&
+        // 但「刚刚完整 load 过」这次绝不补：那条连接是全新的、session/load 已回放完历史，
+        // 正在输出的轮次靠它的实时 SSE 推送。此刻再 silentResync 会关掉这条活连接、
+        // 二次 load，把正在输出的轮次冲掉——正是「执行中会话输出轮次没加载」的元凶。
+        // 真需要补的时机交给后续轮询：那时若流确实死了（streamAlive=false），自然会谈。
+        if (!justLoaded && !streamAlive(id) && !hasLiveTurn(id) &&
             (suspectedFakeEnd || StateReconciler.isActive(remote.state) || openTurn(id))
         ) {
             scheduleResync(id, remote, force = suspectedFakeEnd)
@@ -2034,16 +2042,19 @@ class BuddyRepository(val settings: AppSettings) {
             val openState = if (runningNow && remoteNow != null &&
                 StateReconciler.isActive(remoteNow.state) && !StateReconciler.isActive(snap.state)
             ) remoteNow.state else snap.state
-            // 回放超时 = 历史可能没放完，reducer 里只是一份部分快照，可能比缓存占位还少。
-            // 这种情况保留缓存、提示超时，让用户点「重新载入」重来；绝不用部分快照覆盖占位。
-            // 正常放完时 snap.messages 是云端最新真相，整体替换掉「已下载部分」的缓存占位。
+            // 回放超时 = 历史可能没放完。只有在快照**完全为空**时才退回缓存占位——
+            // 哪怕超时，只要 reducer 已经收到任何消息（含正在输出轮次的实时 chunk），
+            // 这份 fresh 快照也比过期缓存更接近真相：执行中会话的缓存是上一轮的旧快照，
+            // 拿它盖掉正在输出的轮次，正是「正在输出那一轮没加载」的元凶。
+            // 正常放完时 snap.messages 是云端最新真相，整体替换掉缓存占位。
             val timedOut = conn.loadTimedOut
+            val snapshotUsable = snap.messages.isNotEmpty() || cached.isEmpty()
             _ui.value = _ui.value.copy(
                 loadingConversation = false,
                 historyProgress = 0,
-                historyNotice = if (timedOut) HISTORY_TIMEOUT_NOTICE
+                historyNotice = if (timedOut && !snapshotUsable) HISTORY_TIMEOUT_NOTICE
                     else if (cached.isNotEmpty()) CACHE_SYNC_NOTICE else null,
-                messages = if (timedOut && cached.isNotEmpty()) cached else snap.messages,
+                messages = if (!snapshotUsable) cached else snap.messages,
                 artifacts = snap.artifacts,
                 state = openState,
                 ask = snap.ask,
@@ -2062,8 +2073,9 @@ class BuddyRepository(val settings: AppSettings) {
             }
 
             // 重放收尾一律把「执行中」压成 IDLE，但云端可能正被别的设备驱动着。
-            // 这一次对账决定输入栏是发送还是暂停，也决定要不要补后续输出。
-            reconcileAfterOpen(id, runningNow)
+            // 这一次对账决定输入栏是发送还是暂停。justLoaded=true：刚完整 load 过，
+            // 不再二次 resync 打断正在输出的实时流（详见 reconcileAfterOpen 注释）。
+            reconcileAfterOpen(id, runningNow, justLoaded = true)
         }.onFailure { failure ->
             if (_ui.value.activeId != id) return@onFailure
             _ui.value = _ui.value.copy(
