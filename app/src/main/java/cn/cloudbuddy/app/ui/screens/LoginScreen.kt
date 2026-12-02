@@ -18,13 +18,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -46,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import cn.cloudbuddy.app.ui.components.ExpressiveLoading
 import cn.cloudbuddy.app.data.BuddyRepository
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -94,7 +94,7 @@ fun LoginScreen(
         ) {
             onCancel?.let {
                 TextButton(onClick = it, contentPadding = PaddingValues(0.dp)) {
-                    Icon(Icons.Filled.ArrowBack, null, Modifier.size(16.dp))
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, null, Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("返回原账号")
                 }
@@ -155,7 +155,7 @@ fun LoginScreen(
                     enabled = !busy && phone.length >= 11,
                     modifier = Modifier.fillMaxWidth().height(50.dp)
                 ) {
-                    if (busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    if (busy) ExpressiveLoading(Modifier.size(22.dp))
                     else Text("获取验证码")
                 }
             } else {
@@ -188,7 +188,7 @@ fun LoginScreen(
                     enabled = !busy && code.length >= 4,
                     modifier = Modifier.fillMaxWidth().height(50.dp)
                 ) {
-                    if (busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    if (busy) ExpressiveLoading(Modifier.size(22.dp))
                     else Text("登录")
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -207,7 +207,7 @@ fun LoginScreen(
                     ) { Text(if (cooldown > 0) "${cooldown}s 后重发" else "重新发送") }
                     TextButton(onClick = { step = Step.PHONE; error = null }) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Filled.ArrowBack, null, Modifier.size(14.dp))
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, null, Modifier.size(14.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("换号")
                         }

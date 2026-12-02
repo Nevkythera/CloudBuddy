@@ -20,7 +20,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalClipboardManager
+import android.content.ClipData
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.ClipEntry
+import kotlinx.coroutines.launch
+
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -397,7 +402,8 @@ private fun MarkdownTable(table: MdBlock.Table, baseSize: Float, textColor: Colo
 
 @Composable
 private fun CodeBlock(lang: String, code: String, baseSize: Float) {
-    val clipboard = LocalClipboardManager.current
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -413,7 +419,7 @@ private fun CodeBlock(lang: String, code: String, baseSize: Float) {
                 color = Color(0xFF8FA3BC),
                 modifier = Modifier.weight(1f)
             )
-            TextButton(onClick = { clipboard.setText(AnnotatedString(code)) }) {
+            TextButton(onClick = { scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("code", code))) } }) {
                 Text("复制", style = MaterialTheme.typography.labelSmall, color = Color(0xFF8FA3BC))
             }
         }

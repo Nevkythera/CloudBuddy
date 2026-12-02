@@ -5,7 +5,8 @@
 // 看不到本文件里 `val` 定义的变量（`Unresolved reference: ci`），只能用表达式。
 pluginManagement {
     repositories {
-        mavenLocal()
+        // 移除 mavenLocal()：上次为 material3 1.5.0 打补丁时放进了 ~/.m2 的
+        // 1.5.0-patched AAR，保留本地仓库会让它有机会重新混进构建导致闪退。
         if (System.getenv("GITHUB_ACTIONS") == "true") {
             gradlePluginPortal()
             google()
@@ -22,7 +23,6 @@ pluginManagement {
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
-        mavenLocal()
         if (System.getenv("GITHUB_ACTIONS") == "true") {
             google()
             mavenCentral()

@@ -20,7 +20,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-GRADLE=/opt/gradle/gradle-8.9/bin/gradle
+# 工具链已升级到 AGP 9.1.0（要求 Gradle 9.3.1），优先用它；逐级回退到 wrapper。
+GRADLE=/opt/gradle/gradle-9.3.1/bin/gradle
+[ -x "$GRADLE" ] || GRADLE=/opt/gradle/gradle-8.9/bin/gradle
 [ -x "$GRADLE" ] || GRADLE=./gradlew
 
 # 沙箱里依赖全在本地缓存，不带 --offline 会去连镜像然后超时；

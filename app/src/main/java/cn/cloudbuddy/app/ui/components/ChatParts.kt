@@ -35,11 +35,11 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.InsertDriveFile
+import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
+import cn.cloudbuddy.app.ui.components.ExpressiveLoading
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -67,8 +67,12 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
+import android.content.ClipData
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.ClipEntry
+import kotlinx.coroutines.launch
+
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -102,7 +106,7 @@ fun StatePill(state: TurnState, modifier: Modifier = Modifier) {
             horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             if (state == TurnState.RUNNING) {
-                CircularProgressIndicator(
+                ExpressiveLoading(
                     modifier = Modifier.size(10.dp),
                     strokeWidth = 1.6.dp,
                     color = color
@@ -303,7 +307,7 @@ fun StepsGroup(
                     overflow = TextOverflow.Ellipsis
                 )
                 if (running) {
-                    CircularProgressIndicator(
+                    ExpressiveLoading(
                         modifier = Modifier.size(11.dp), strokeWidth = 1.5.dp, color = accent
                     )
                 }
@@ -412,7 +416,8 @@ private fun stepsFacts(steps: List<ChatMessage>): StepsFacts {
  */
 @Composable
 private fun MessageFooter(text: String) {
-    val clipboard = LocalClipboardManager.current
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
     Column(modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) {
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
         Row(
@@ -421,7 +426,7 @@ private fun MessageFooter(text: String) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             TextButton(
-                onClick = { clipboard.setText(AnnotatedString(text)) },
+                onClick = { scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("text", text))) } },
                 // 左侧不留白：图标要贴着正文左边缘，与上面的段落对齐。
                 contentPadding = PaddingValues(start = 0.dp, end = 8.dp, top = 0.dp, bottom = 0.dp)
             ) {
@@ -532,7 +537,7 @@ private fun ThoughtRow(
                         color = MaterialTheme.colorScheme.secondary
                     )
                     if (streaming) {
-                        CircularProgressIndicator(
+                        ExpressiveLoading(
                             modifier = Modifier.size(11.dp), strokeWidth = 1.4.dp,
                             color = MaterialTheme.colorScheme.secondary
                         )
@@ -658,7 +663,7 @@ private fun ToolRow(message: ChatMessage) {
             extra = {
                 when (message.toolState) {
                     // 转圈保留主色：整行只有这一处还在"动"，一眼能看出没卡住。
-                    ToolState.RUNNING -> CircularProgressIndicator(
+                    ToolState.RUNNING -> ExpressiveLoading(
                         modifier = Modifier.size(10.dp),
                         strokeWidth = 1.4.dp,
                         color = MaterialTheme.colorScheme.primary
@@ -774,7 +779,7 @@ fun FileChip(att: cn.cloudbuddy.app.data.MsgAttachment, modifier: Modifier = Mod
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Icon(
-                Icons.Filled.InsertDriveFile,
+                Icons.AutoMirrored.Filled.InsertDriveFile,
                 contentDescription = null,
                 modifier = Modifier.size(14.dp),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant

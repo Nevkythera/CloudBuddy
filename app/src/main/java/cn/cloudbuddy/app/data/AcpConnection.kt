@@ -158,6 +158,16 @@ class AcpConnection(
      */
     @Volatile var suppressPublish: Boolean = false
 
+    /**
+     * 是否抑制「内容快照」推送——与 [suppressPublish]（只抑制回放进度动画）分开。
+     *
+     * 执行中会话打开时只抑制动画、不抑制内容：session/load 回放收尾那次 force push
+     * 必须把「正在输出的轮次」送到界面（此前两者共用一个开关，把这次快照也吞了，
+     * 正是「历史显示出来、正在执行的那一轮不加载」的根因）。
+     * 发消息/回答续轮建连时两者都抑制，保护缓存占位不被回放快照整份覆盖。
+     */
+    @Volatile var suppressSnapshot: Boolean = false
+
     /** 最后一个业务事件的到达时间，供回放静默判定使用。 */
     @Volatile private var lastEventAt: Long = 0L
 
@@ -555,9 +565,12 @@ class AcpConnection(
     }
 
     private fun emitSnapshotLocked() {
-        // 静默建连（发消息时才 load）：回放快照不推界面，缓存消息不被整份覆盖。
-        // reducer 仍在正常接收历史，load 收尾后调用方恢复本开关，实时事件照常上屏。
-        if (suppressPublish) return
+        // 只由 suppressSnapshot 控制内容快照。绝不能用 suppressPublish——执行中会话
+        // 打开时要抑制的是「回放进度动画」，但 load 收尾的 force push 必须把正在输出
+        // 的轮次送到界面，否则用户只看到旧历史、当前那一轮永远不加载。
+        // 发消息/回答续轮建连时 suppressSnapshot=true：回放快照不推界面，缓存占位
+        // 不被整份覆盖；reducer 照常收历史，load 收尾后调用方恢复，实时事件照常上屏。
+        if (suppressSnapshot) return
         lastPushAt = System.currentTimeMillis()
         onUpdate?.invoke(snapshot())
     }

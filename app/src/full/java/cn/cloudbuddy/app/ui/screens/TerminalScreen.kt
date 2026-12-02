@@ -42,7 +42,7 @@ import androidx.compose.material.icons.filled.FormatSize
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
+import cn.cloudbuddy.app.ui.components.ExpressiveLoading
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -70,7 +70,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalClipboardManager
+import android.content.ClipData
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -134,6 +136,9 @@ private const val PAGE_LINES = 400
 private const val LIVE_TAIL_CHARS = 6_000
 
 @OptIn(ExperimentalMaterial3Api::class)
+/* 终端页命令输入框沿用 value/onValueChange 受控写法（Compose 1.13 弃用）。
+ * 官方 state-based TextField 需重写历史游标/插入等双向绑定，风险高，故局部抑制。 */
+@Suppress("DEPRECATION")
 @Composable
 fun TerminalScreen(
     state: TerminalState,
@@ -156,7 +161,7 @@ fun TerminalScreen(
     val listStates = remember { mutableMapOf<Long, LazyListState>() }
     val listState = listStates.getOrPut(state.activeTabId) { LazyListState() }
     val scope = rememberCoroutineScope()
-    val clipboard = LocalClipboardManager.current
+    val clipboard = LocalClipboard.current
     var input by remember { mutableStateOf(TextFieldValue("")) }
     // 历史游标：-1 表示「正在输入的不是历史」，0 是最近一条。history 新的在前。
     var histIndex by remember { mutableStateOf(-1) }
@@ -294,7 +299,7 @@ fun TerminalScreen(
                         }
                         IconButton(onClick = {
                             val all = state.entries.joinToString("\n\n") { it.toPlainText() }
-                            if (all.isNotBlank()) clipboard.setText(AnnotatedString(all))
+                            if (all.isNotBlank()) scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("terminal", all))) }
                         }) {
                             Icon(Icons.Filled.ContentCopy, "复制全部", tint = Term.dim)
                         }
@@ -386,7 +391,7 @@ fun TerminalScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         modifier = Modifier.padding(top = 4.dp)
                                     ) {
-                                        CircularProgressIndicator(
+                                        ExpressiveLoading(
                                             modifier = Modifier.size(10.dp),
                                             strokeWidth = 1.4.dp,
                                             color = Term.amber
@@ -747,7 +752,8 @@ private fun ansiColorOf(c: AnsiColor?): Color = when (c) {
 @Composable
 private fun EntryBlock(entry: CmdEntry, fontSize: androidx.compose.ui.unit.TextUnit) {
     val mono = FontFamily.Monospace
-    val clipboard = LocalClipboardManager.current
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
 
     // 展开按页来，不一次铺开：`cat` 一个几万行的日志，整段 Text 一次布局会卡死，
     // 而用户通常只想往上翻几屏。每点一次多给一页。
@@ -787,7 +793,7 @@ private fun EntryBlock(entry: CmdEntry, fontSize: androidx.compose.ui.unit.TextU
                         modifier = Modifier.weight(1f)
                     )
                     IconButton(
-                        onClick = { clipboard.setText(AnnotatedString(entry.toPlainText())) },
+                        onClick = { scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("command", entry.toPlainText()))) } },
                         modifier = Modifier.size(24.dp)
                     ) {
                         Icon(

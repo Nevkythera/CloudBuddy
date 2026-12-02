@@ -9,7 +9,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.filled.Notes
+import androidx.compose.material.icons.automirrored.filled.Notes
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -43,7 +43,7 @@ fun ModelAbilityTags(
     inline: Boolean = false,
 ) {
     val iconSize = if (inline) 13.dp else 12.dp
-    val modality = listOf(Icons.Filled.Notes) + if (vision) listOf(Icons.Filled.Image) else emptyList()
+    val modality = listOf(Icons.AutoMirrored.Filled.Notes) + if (vision) listOf(Icons.Filled.Image) else emptyList()
     val extras = buildList {
         if (tools) add(Icons.Filled.Build to Tint.TOOLS)
         if (reasoning) add(Icons.Filled.Psychology to Tint.REASONING)
@@ -54,7 +54,7 @@ fun ModelAbilityTags(
             AbilityChip(modality.first(), null, iconSize)
             if (vision) AbilityChip(Icons.Filled.Image, Tint.VISION, iconSize)
             AbilityChip(Icons.AutoMirrored.Filled.ArrowForward, null, iconSize)
-            AbilityChip(Icons.Filled.Notes, null, iconSize)
+            AbilityChip(Icons.AutoMirrored.Filled.Notes, null, iconSize)
             extras.forEach { (icon, tint) -> AbilityChip(icon, tint, iconSize) }
             if (showCtx) CtxChip(contextTokens / 1000)
         }
@@ -62,7 +62,7 @@ fun ModelAbilityTags(
         Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
             modality.forEach { BareIcon(it, null, iconSize) }
             BareIcon(Icons.AutoMirrored.Filled.ArrowForward, null, iconSize)
-            BareIcon(Icons.Filled.Notes, null, iconSize)
+            BareIcon(Icons.AutoMirrored.Filled.Notes, null, iconSize)
             extras.forEach { (icon, tint) -> BareIcon(icon, tint, iconSize) }
             if (showCtx) {
                 Text(

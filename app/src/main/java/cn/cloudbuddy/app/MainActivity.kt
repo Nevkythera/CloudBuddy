@@ -29,7 +29,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.CircularProgressIndicator
+import cn.cloudbuddy.app.ui.components.ExpressiveLoading
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -339,6 +339,6 @@ private fun SplashScreen() {
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         Spacer(Modifier.height(20.dp))
-        CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+        ExpressiveLoading(Modifier.size(22.dp), strokeWidth = 2.dp)
     }
 }

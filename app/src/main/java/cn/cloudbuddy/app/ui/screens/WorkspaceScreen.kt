@@ -33,20 +33,18 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.InsertDriveFile
+import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -74,6 +72,8 @@ import cn.cloudbuddy.app.data.Downloads
 import cn.cloudbuddy.app.data.SandboxEntry
 import cn.cloudbuddy.app.data.SandboxPath
 import cn.cloudbuddy.app.data.WorkspaceState
+import cn.cloudbuddy.app.ui.components.ExpressiveLoading
+import cn.cloudbuddy.app.ui.components.ExpressiveLoadingProgress
 import cn.cloudbuddy.app.ui.components.rememberDownloader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -280,7 +280,7 @@ fun WorkspaceScreen(
                             }
                         }
                         if (saving != null) {
-                            LinearProgressIndicator(
+                            ExpressiveLoadingProgress(
                                 progress = { if (progress >= 0f) progress else 0f },
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp)
                             )
@@ -295,7 +295,7 @@ fun WorkspaceScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
-                    CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.4.dp)
+                    ExpressiveLoading(Modifier.size(40.dp))
                     Spacer(Modifier.height(10.dp))
                     Text(
                         "正在读取沙箱目录…",
@@ -542,7 +542,7 @@ private fun EntryRow(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
-                imageVector = if (entry.isDir) Icons.Filled.Folder else Icons.Filled.InsertDriveFile,
+                imageVector = if (entry.isDir) Icons.Filled.Folder else Icons.AutoMirrored.Filled.InsertDriveFile,
                 contentDescription = null,
                 modifier = Modifier.size(19.dp),
                 tint = if (entry.isDir) MaterialTheme.colorScheme.primary
@@ -574,7 +574,7 @@ private fun EntryRow(
                 }
             }
             if (saving) {
-                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 1.8.dp)
+                ExpressiveLoading(Modifier.size(16.dp), strokeWidth = 1.8.dp)
                 Spacer(Modifier.width(6.dp))
             }
             Box {

@@ -2,7 +2,11 @@ package cn.cloudbuddy.app.ui.theme
 
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.MaterialExpressiveTheme
+import androidx.compose.material3.MotionScheme
+import androidx.compose.material3.ShapeDefaults
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
@@ -31,6 +35,7 @@ private val LightScheme = lightColorScheme(
     onSecondaryContainer = Color(0xFF10203A),
     tertiary = Color(0xFF0E8172),
     tertiaryContainer = Color(0xFFC8F3EA),
+    onTertiaryContainer = Color(0xFF00382F),
     background = Cloud,
     onBackground = Ink,
     surface = Color.White,
@@ -40,7 +45,8 @@ private val LightScheme = lightColorScheme(
     outline = Color(0xFFC8D0DE),
     outlineVariant = Color(0xFFE2E8F1),
     error = Color(0xFFB3261E),
-    errorContainer = Color(0xFFF9DEDC)
+    errorContainer = Color(0xFFF9DEDC),
+    onErrorContainer = Color(0xFF410E0B)
 )
 
 private val DarkScheme = darkColorScheme(
@@ -53,6 +59,7 @@ private val DarkScheme = darkColorScheme(
     onSecondaryContainer = Color(0xFFDCE7FF),
     tertiary = Color(0xFF7FD8C8),
     tertiaryContainer = Color(0xFF005147),
+    onTertiaryContainer = Color(0xFFC8F3EA),
     background = Color(0xFF0D1117),
     onBackground = Color(0xFFE6EAF2),
     surface = Color(0xFF141A23),
@@ -62,7 +69,25 @@ private val DarkScheme = darkColorScheme(
     outline = Color(0xFF3A4557),
     outlineVariant = Color(0xFF2A333F),
     error = Color(0xFFFFB4AB),
-    errorContainer = Color(0xFF8C1D18)
+    errorContainer = Color(0xFF8C1D18),
+    onErrorContainer = Color(0xFFFFDAD4)
+)
+
+/**
+ * Material 3 Expressive 官方形状体系。
+ * 相比普通 M3 多了 largeIncreased / extraLargeIncreased / extraExtraLarge 三档更饱满的圆角，
+ * 按钮、卡片、FAB 等会自动套用更活泼的形状语言。
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+private val ExpressiveShapes = Shapes(
+    extraSmall = ShapeDefaults.ExtraSmall,
+    small = ShapeDefaults.Small,
+    medium = ShapeDefaults.Medium,
+    large = ShapeDefaults.Large,
+    largeIncreased = ShapeDefaults.LargeIncreased,
+    extraLarge = ShapeDefaults.ExtraLarge,
+    extraLargeIncreased = ShapeDefaults.ExtraLargeIncreased,
+    extraExtraLarge = ShapeDefaults.ExtraExtraLarge,
 )
 
 private val AppTypography = Typography(
@@ -78,6 +103,7 @@ private val AppTypography = Typography(
     labelSmall = TextStyle(fontFamily = FontFamily.Default, fontWeight = FontWeight.Medium, fontSize = 11.sp, lineHeight = 15.sp)
 )
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun CloudBuddyTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
@@ -91,5 +117,13 @@ fun CloudBuddyTheme(
         darkTheme -> DarkScheme
         else -> LightScheme
     }
-    MaterialTheme(colorScheme = scheme, typography = AppTypography, content = content)
+    // 官方 Material 3 Expressive 主题：Expressive 形状 + Expressive 动效曲线，
+    // 整链已对齐 material3 1.5.0 / Compose 1.13.0，不再需要"仿 Expressive"的兼容写法。
+    MaterialExpressiveTheme(
+        colorScheme = scheme,
+        motionScheme = MotionScheme.expressive(),
+        shapes = ExpressiveShapes,
+        typography = AppTypography,
+        content = content
+    )
 }

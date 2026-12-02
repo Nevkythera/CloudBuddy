@@ -27,7 +27,6 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.BasicAlertDialog
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -48,7 +47,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
@@ -397,7 +395,7 @@ fun ProviderDetailPage(
                 modifier = Modifier.weight(1f)
             )
             if (loading) {
-                CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                ExpressiveLoading(Modifier.size(24.dp))
                 Spacer(Modifier.width(6.dp))
             }
             IconButton(
@@ -527,7 +525,13 @@ fun ProviderDetailPage(
     }
 }
 
-/** 密文输入框：默认遮住，右侧眼睛切换显隐（照 RikkaHub 的 secret textFieldItem）。 */
+/** 密文输入框：默认遮住，右侧眼睛切换显隐（照 RikkaHub 的 secret textFieldItem）。
+ *
+ * 说明：此处沿用 value/onValueChange 受控写法。Compose 1.13 将其标记为弃用，
+ * 官方替代是 state-based TextField（TextFieldState + OutputTransformation），
+ * 但本组件是受控输入（value 由父级持有），迁移需重写双向绑定，风险与收益不匹配，
+ * 故局部抑制该弃用提示，保持运行时行为不变。 */
+@Suppress("DEPRECATION")
 @Composable
 private fun SecretField(value: String, onValueChange: (String) -> Unit, label: String) {
     var visible by remember { mutableStateOf(false) }
@@ -537,7 +541,7 @@ private fun SecretField(value: String, onValueChange: (String) -> Unit, label: S
         label = { Text(label) },
         singleLine = true,
         visualTransformation = if (visible) androidx.compose.ui.text.input.VisualTransformation.None
-        else PasswordVisualTransformation(),
+        else androidx.compose.ui.text.input.PasswordVisualTransformation(),
         trailingIcon = {
             IconButton(onClick = { visible = !visible }, modifier = Modifier.size(32.dp)) {
                 Text(if (visible) "隐藏" else "显示", style = MaterialTheme.typography.labelSmall)
@@ -615,7 +619,7 @@ private fun RemoteModelPicker(
                     }
                     if (loading) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                            ExpressiveLoading(Modifier.size(24.dp))
                             Text("拉取中…", style = MaterialTheme.typography.labelSmall)
                         }
                     } else if (remoteModels.isEmpty()) {

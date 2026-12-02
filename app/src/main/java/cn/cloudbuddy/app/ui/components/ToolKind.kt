@@ -5,8 +5,8 @@ import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.MenuBook
-import androidx.compose.material.icons.filled.NoteAdd
+import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.automirrored.filled.NoteAdd
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Terminal
@@ -41,8 +41,8 @@ internal enum class ToolKind(val short: String) {
 
     val icon: ImageVector
         get() = when (this) {
-            READ -> Icons.Filled.MenuBook
-            WRITE -> Icons.Filled.NoteAdd
+            READ -> Icons.AutoMirrored.Filled.MenuBook
+            WRITE -> Icons.AutoMirrored.Filled.NoteAdd
             EDIT -> Icons.Filled.Edit
             EXEC -> Icons.Filled.Terminal
             SEARCH -> Icons.Filled.Search

@@ -38,7 +38,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Cloud
@@ -49,16 +49,14 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Terminal
-import androidx.compose.material.icons.filled.InsertDriveFile
+import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.UnfoldLess
 import androidx.compose.material.icons.filled.UnfoldMore
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -77,20 +75,28 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import cn.cloudbuddy.app.data.AppSettings
 import cn.cloudbuddy.app.data.AppUiState
@@ -105,6 +111,7 @@ import cn.cloudbuddy.app.data.TurnState
 import cn.cloudbuddy.app.ui.components.ChatItem
 import cn.cloudbuddy.app.ui.components.MessageRow
 import cn.cloudbuddy.app.ui.components.StatePill
+import cn.cloudbuddy.app.ui.components.ExpressiveLoading
 import cn.cloudbuddy.app.ui.components.StepsGroup
 import cn.cloudbuddy.app.ui.components.windowTimeline
 import kotlinx.coroutines.Dispatchers
@@ -126,6 +133,60 @@ fun ChatScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
+
+    // 底部下拉刷新：滑到最新消息后继续往上推，出现加载指示器，松手检查云端增量。
+    // 语义说明：聊天列表最新消息在底部，「想拉更新的消息」对应在底部继续上推
+    // （available.y < 0，overscroll at end）；这与顶部下拉看历史是相反方向，不会误触。
+    // pull 是已拖拽的像素（带阻尼），超过阈值松手即触发；并发去重在 repo 内部完成。
+    val pullThresholdPx = with(LocalDensity.current) { 64.dp.toPx() }
+    var pullOffset by remember { mutableFloatStateOf(0f) }
+    var pullRefreshing by remember { mutableStateOf(false) }
+    val activeIdNow by rememberUpdatedState(ui.activeId)
+    val pullRefreshConnection = remember(scope) {
+        object : NestedScrollConnection {
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset {
+                if (source != NestedScrollSource.UserInput || pullRefreshing) return Offset.Zero
+                // 只在「已滚到最新、没有更多内容可看」时累积：用户在底部继续上推，
+                // 列表无法再前进（canScrollForward=false），这段剩余的 available.y<0 才
+                // 会传到这里。往回下滑看历史时 available.y>0 会被列表正常消费，进不来。
+                if (!listState.canScrollForward && available.y < 0f) {
+                    val raw = pullOffset + (-available.y) * 0.5f
+                    pullOffset = raw.coerceAtMost(pullThresholdPx * 1.6f)
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (pullOffset >= pullThresholdPx) {
+                    pullOffset = 0f
+                    val id = activeIdNow
+                    if (id != null) {
+                        pullRefreshing = true
+                        // 关键：不能在这里直接 suspend 调用 repo.pullRefreshConversation——
+                        // 它内部要建连 + 回放整段历史，一旦同步等待会卡住 fling 消费线程，
+                        // 表现为松手后列表「粘住」。丢到 scope 里异步执行，repo 侧有
+                        // AtomicBoolean 闸门兜住重复触发，UI 只负责指示器的生命周期。
+                        scope.launch {
+                            try {
+                                repo.pullRefreshConversation(id)
+                            } finally {
+                                pullRefreshing = false
+                            }
+                        }
+                    }
+                    return Velocity.Zero
+                }
+                pullOffset = 0f
+                return Velocity.Zero
+            }
+        }
+    }
+
     var input by remember { mutableStateOf("") }
     var attachments by remember { mutableStateOf<List<PendingAttachment>>(emptyList()) }
     var menu by remember { mutableStateOf(false) }
@@ -208,7 +269,7 @@ fun ChatScreen(
         topBar = {
             TopAppBar(
                 navigationIcon = {
-                    IconButton(onClick = onBack) { Icon(Icons.Filled.ArrowBack, "返回") }
+                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") }
                 },
                 title = {
                     Column {
@@ -287,7 +348,7 @@ fun ChatScreen(
                                 text = { Text("跳过检测") },
                                 leadingIcon = {
                                     Icon(
-                                        Icons.Filled.Send,
+                                        Icons.AutoMirrored.Filled.Send,
                                         null,
                                         Modifier.size(18.dp)
                                     )
@@ -409,7 +470,7 @@ fun ChatScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center
                     ) {
-                        CircularProgressIndicator(Modifier.size(26.dp), strokeWidth = 2.4.dp)
+                        ExpressiveLoading(Modifier.size(40.dp))
                         Spacer(Modifier.height(12.dp))
                         Text(
                             if (ui.historyProgress > 0) "正在载入历史记录" else "正在连接云端沙箱…",
@@ -464,7 +525,7 @@ fun ChatScreen(
 
                     else -> LazyColumn(
                         state = listState,
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier.fillMaxSize().nestedScroll(pullRefreshConnection),
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
@@ -510,7 +571,44 @@ fun ChatScreen(
                                 AskCard(ask = ask, onSubmit = { repo.answerQuestion(it) })
                             }
                         }
-                        item("tail") { Spacer(Modifier.height(8.dp)) }
+                        // 底部下拉刷新：滑到最新消息后继续下拉，这里显示加载指示器。
+                        // 放在 tail item 内而非列表外层浮层，让它随列表滚动、不遮挡内容。
+                        item("tail") {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 6.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                if (pullOffset > 0f || pullRefreshing) {
+                                    // Material 3 Expressive：指示器随下拉进度用弹簧放大，
+                                    // 达到阈值切换主色、 morphology 动效表达「可以松手」。
+                                    val ready = pullRefreshing || pullOffset >= pullThresholdPx
+                                    val pullFrac = (pullOffset / pullThresholdPx).coerceIn(0f, 1f)
+                                    val indicatorScale = if (pullRefreshing) 1f else 0.7f + 0.3f * pullFrac
+                                    ExpressiveLoading(
+                                        modifier = Modifier
+                                            .size(24.dp)
+                                            .scale(indicatorScale),
+                                        color = if (ready) MaterialTheme.colorScheme.primary
+                                                else MaterialTheme.colorScheme.secondary
+                                    )
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(
+                                        when {
+                                            pullRefreshing -> "正在检查云端新消息…"
+                                            ready -> "松开立即检查"
+                                            else -> "继续下拉检查新消息"
+                                        },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (ready) MaterialTheme.colorScheme.primary
+                                                else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                } else {
+                                    Spacer(Modifier.height(8.dp))
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -530,9 +628,8 @@ fun ChatScreen(
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            CircularProgressIndicator(
-                                Modifier.size(14.dp),
-                                strokeWidth = 2.dp,
+                            ExpressiveLoading(
+                                Modifier.size(24.dp),
                                 color = MaterialTheme.colorScheme.primary
                             )
                             Spacer(Modifier.width(8.dp))
@@ -836,6 +933,10 @@ private fun AskOptionRow(option: AskOption, selected: Boolean, control: Boolean?
     }
 }
 
+/* 受控输入框：仍用 value/onValueChange（Compose 1.13 标记为弃用）。
+ * 官方替代 state-based TextField 需把父级 input 状态整体改为 TextFieldState 双向绑定，
+ * 涉及发送后清空、附件等联动，重构风险高；此处局部抑制，运行时行为保持不变。 */
+@Suppress("DEPRECATION")
 @Composable
 private fun Composer(
     value: String,
@@ -892,7 +993,7 @@ private fun Composer(
                 if (uploading) {
                     item {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 1.6.dp)
+                            ExpressiveLoading(Modifier.size(14.dp), strokeWidth = 1.6.dp)
                             Spacer(Modifier.width(6.dp))
                             Text("读取文件…", style = MaterialTheme.typography.labelSmall)
                         }
@@ -978,7 +1079,7 @@ private fun Composer(
                             DropdownMenuItem(
                                 text = { Text("文件") },
                                 leadingIcon = {
-                                    Icon(Icons.Filled.InsertDriveFile, null, Modifier.size(18.dp))
+                                    Icon(Icons.AutoMirrored.Filled.InsertDriveFile, null, Modifier.size(18.dp))
                                 },
                                 onClick = {
                                     attachMenu = false
@@ -1067,7 +1168,7 @@ fun ModelDialog(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(if (local) "本机模型" else "云端模型", modifier = Modifier.weight(1f))
                 if (loading) {
-                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                    ExpressiveLoading(Modifier.size(16.dp), strokeWidth = 2.dp)
                 }
             }
         },
@@ -1114,7 +1215,7 @@ fun ModelDialog(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.padding(vertical = 12.dp)
                         ) {
-                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                            ExpressiveLoading(Modifier.size(18.dp), strokeWidth = 2.dp)
                             Spacer(Modifier.width(8.dp))
                             Text("正在拉取模型列表…", style = MaterialTheme.typography.bodySmall)
                         }
@@ -1162,7 +1263,7 @@ fun ModelDialog(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.padding(vertical = 12.dp)
                         ) {
-                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                            ExpressiveLoading(Modifier.size(18.dp), strokeWidth = 2.dp)
                             Spacer(Modifier.width(8.dp))
                             Text("正在从云端获取模型…", style = MaterialTheme.typography.bodySmall)
                         }

@@ -19,6 +19,45 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * 一条消息的内容指纹——下拉刷新增量合并的比对键。
+ *
+ * 不能用 [ChatMessage.id] 做跨连接比对：reducer 每次新建连接都从 `m0` 重新编号，
+ * 本地（旧连接）的 `m3` 和云端回放（新连接）的 `m3` 未必是同一条。指纹取决定
+ * 「这条消息是什么」的稳定字段；`streaming` 是瞬时态，不纳入。
+ */
+internal fun messageFingerprint(m: ChatMessage): String =
+    "${m.role}|${m.shownText}|${m.failed}|${m.toolState}|${m.detail}"
+
+/**
+ * 下拉刷新的增量合并：本地消息全部保留，只把云端快照里「确实新增」的消息按序补进来。
+ *
+ * 历史是顺序追加的，`historyTurns` 裁剪只砍头部，所以本地列表是远端快照的一段连续窗口。
+ * 用「本地首条指纹在远端最后一次出现」定位窗口起点（`lastIndexOf` 避开重复内容匹配到早期），
+ * 起点之后指纹不在本地集合里的即为云端新增，按远端顺序追加到尾部。
+ *
+ * 一个指纹都匹配不上时保守返回 [local]，绝不整份替换——本地可能正有输出中的轮次，
+ * 宁可这次不合并，也不能用远端快照冲掉它。
+ */
+internal fun mergeIncrementalMessages(
+    local: List<ChatMessage>,
+    remote: List<ChatMessage>
+): List<ChatMessage> {
+    if (local.isEmpty()) return remote
+    if (remote.isEmpty()) return local
+    val localFps = local.map(::messageFingerprint).toSet()
+    val remoteFps = remote.map(::messageFingerprint)
+    val firstFp = messageFingerprint(local.first())
+    var start = remoteFps.lastIndexOf(firstFp)
+    if (start < 0) start = remoteFps.lastIndexOf(messageFingerprint(local.last()))
+    if (start < 0) return local
+    val additions = (start until remote.size)
+        .map { remote[it] }
+        .filterNot { messageFingerprint(it) in localFps }
+    return if (additions.isEmpty()) local else local + additions
+}
 
 /** 待发送的本地附件。 */
 data class PendingAttachment(val name: String, val mimeType: String, val bytes: ByteArray) {
@@ -277,6 +316,8 @@ class BuddyRepository(val settings: AppSettings) {
     @Volatile private var lastTurnEndAt = 0L
     private var resyncGap = RESYNC_MIN_GAP
     private val syncedAt = ConcurrentHashMap<String, Long>()
+    /** 下拉刷新的并发闸门：一次只允许一条 pullRefreshConversation 在跑。 */
+    private val pullRefreshing = AtomicBoolean(false)
 
     /**
      * 自愈簿记：会话 id → 首次观察到「运行中」的时刻 / 上次动手指令时刻 / 已尝试次数。
@@ -681,7 +722,7 @@ class BuddyRepository(val settings: AppSettings) {
             connections.remove(id)?.close()
             // 静默 load：补历史本就该「内容悄悄变多」，不该因 session/load 回放再次触发
             // 全量拉取动画（onReplayProgress → loadingConversation）。快照由下面主动取。
-            connection(id, silentLoad = true)
+            connection(id, silentLoad = true, suppressSnapshotLoad = true)
         }
         if (_ui.value.activeId != id) return false
         val snap = conn.snapshot()
@@ -2106,6 +2147,78 @@ class BuddyRepository(val settings: AppSettings) {
         openConversation(id, forceReload = true)
     }
 
+    /**
+     * 下拉刷新（增量）：检查云端这条会话是否比本地多出新内容，有就只把新增部分补进来。
+     *
+     * 与 [reloadConversation] 的区别：不清缓存、不整份替换消息、不显示全量拉取动画。
+     * 先用服务端 updatedAt 与本地水位比对——没有新内容时连连接都不建，避免「每次下拉
+     * 都全量回放一遍」；确认有新内容才静默重建连接拉一次快照，按消息 id 差集**只追加
+     * 云端新出现的消息**，本地正在输出/刚收尾的轮次原样保留，绝不被重放快照冲掉。
+     */
+    suspend fun pullRefreshConversation(id: String) {
+        if (_ui.value.activeId != id) return
+        if (isLocalConv(id)) {
+            _events.tryEmit("本机会话没有云端历史可刷新")
+            return
+        }
+        // 正在执行/在途：新内容靠实时 SSE 推送，重建连接反而会打断正在输出的轮次。
+        if (hasLiveTurn(id) || streamAlive(id) || openTurn(id)) {
+            _events.tryEmit("对话正在实时更新，无需刷新")
+            return
+        }
+        // 并发闸门：下拉手势可被连续触发，且 connection() 里关旧连接再建是有副作用的
+        // 重量级操作。同一会话同时只允许一条刷新在跑，其余直接丢弃（用户再拉一次即可）。
+        if (!pullRefreshing.compareAndSet(false, true)) return
+        try {
+            // 1) 静默重建连接拉一次完整快照。旧连接可能已僵死、reducer 里没有云端新产生的
+            //    消息，所以必须先关掉再建。
+            //
+            //    这里刻意**不做**「updatedAt <= 水位 就跳过」的快速路径：打开会话时
+            //    openConversation/reconcileAfterOpen 会把 syncedAt 与 cloudCacheStamp
+            //    推到当时的 updatedAt，而本地消息可能来自更早的缓存或被 historyTurns 裁剪，
+            //    两者水位并不真正对齐。用那个 stamp 当门禁会把「本地缺、云端有」的会话
+            //    误判成「已是最新」而直接 return——这正是功能形同虚设的根因。
+            //    下拉刷新是低频的用户主动操作，永远取一次快照、用内容差集判断，代价可接受。
+            val conn = withContext(Dispatchers.IO) {
+                connections.remove(id)?.close()
+                connection(id, silentLoad = true, suppressSnapshotLoad = true)
+            }
+            if (_ui.value.activeId != id) return
+            val snap = conn.snapshot()
+
+            // 2) 按内容指纹增量合并：本地消息全保留，只追加云端真正多出的消息。
+            val current = _ui.value
+            val merged = mergeIncrementalMessages(current.messages, snap.messages)
+            val added = merged.size - current.messages.size
+
+            synchronized(uiLock) {
+                val cur = _ui.value
+                if (cur.activeId != id) return
+                // 只动消息列表：刷新只管补内容，state/产物/输入态保持现状，绝不引入错位。
+                _ui.value = cur.copy(
+                    messages = merged,
+                    loadingConversation = false,
+                    historyProgress = 0
+                )
+            }
+
+            // 3) 水位推进到「本次快照」对应的版本而非打开时的旧值，缓存同步成最新。
+            //    updatedAt 取不到（<=0）时保留原水位，避免用 0 把水位打回去。
+            val freshAt = runCatching { api.batchGet(listOf(id)).firstOrNull()?.updatedAt }
+                .getOrNull() ?: 0L
+            if (freshAt > 0L) syncedAt[id] = freshAt
+            if (!StateReconciler.isActive(snap.state) && freshAt > 0L) {
+                cacheCloudMessages(id, merged)
+                settings.setCloudCacheStamp(id, freshAt)
+            }
+            _events.tryEmit(
+                if (added > 0) "已同步 $added 条新消息" else "已检查，没有新消息"
+            )
+        } finally {
+            pullRefreshing.set(false)
+        }
+    }
+
     fun closeConversation() {
         _ui.value = _ui.value.copy(
             activeId = null,
@@ -2166,7 +2279,7 @@ class BuddyRepository(val settings: AppSettings) {
                 inFlightTurns.add(id)
                 // 静默建连：重启后缓存已秒显，发消息才建连时那次 session/load 回放
                 // 不该触发全量拉取动画、也不该用回放快照覆盖界面缓存消息。
-                val conn = withContext(Dispatchers.IO) { connection(id, silentLoad = true) }
+                val conn = withContext(Dispatchers.IO) { connection(id, silentLoad = true, suppressSnapshotLoad = true) }
                 turnConn = conn
                 // 这一轮是本客户端发起的：允许它的 SSE 事件推进度/状态。
                 conn.setLocalTurnActive(true)
@@ -3051,7 +3164,7 @@ class BuddyRepository(val settings: AppSettings) {
             var turnConn: AcpConnection? = null
             try {
                 // 回答确认问题也是续一轮：静默建连，别因 session/load 触发全量拉取。
-                val conn = withContext(Dispatchers.IO) { connection(id, silentLoad = true) }
+                val conn = withContext(Dispatchers.IO) { connection(id, silentLoad = true, suppressSnapshotLoad = true) }
                 turnConn = conn
                 conn.setLocalTurnActive(true)
                 if (viaResolve) conn.resolve(ask, answer)
@@ -3334,7 +3447,11 @@ class BuddyRepository(val settings: AppSettings) {
      *   但这次回放不该触发拉取动画、也不该用回放快照整份覆盖界面缓存消息。
      *   reducer 照常收历史保证新消息衔接，仅抑制向 UI 的推送；load 收尾即恢复。
      */
-    private suspend fun connection(id: String, silentLoad: Boolean = false): AcpConnection {
+    private suspend fun connection(
+        id: String,
+        silentLoad: Boolean = false,
+        suppressSnapshotLoad: Boolean = false
+    ): AcpConnection {
         // 硬闸：本机会话不走云端 ACP。推理与历史全在本机，这条会话在云端是空的；
         // 建连只会带来两种伤害——回放空历史覆盖界面（publish 现在已经拦了，
         // 这是第二道闸）、以及留下一条永不收尾的长连接。宁可当场报错暴露调用方，
@@ -3351,12 +3468,20 @@ class BuddyRepository(val settings: AppSettings) {
         try {
             withContext(Dispatchers.IO) {
                 conn.open()
-                // 静默建连：load 期间抑制快照与进度推送。必须在 initializeAndLoad
-                // 之前置位——它的收尾（endReplay → publishCoalesced(force)）也在抑制内。
+                // 两个开关各管一件事，必须分开：
+                // - suppressPublish：只抑制「回放进度动画」（onReplayProgress）。
+                // - suppressSnapshot：抑制「内容快照」（onUpdate）。
+                // 执行中会话打开时前者 true、后者 false：不显示全量拉取动画，但
+                // load 收尾的 force push 必须把正在输出的轮次送到界面（否则用户只看
+                // 到旧历史、当前这一轮永远不加载）。发消息/回答续轮两者都 true，
+                // 保护缓存占位不被回放快照整份覆盖。
+                // 都必须在 initializeAndLoad 之前置位——其收尾也在抑制窗口内。
                 conn.suppressPublish = silentLoad
+                conn.suppressSnapshot = suppressSnapshotLoad
                 conn.initializeAndLoad(settings.historyTimeoutMs)
                 // load 已收尾，恢复推送：此后 prompt 的实时事件照常上屏。
                 conn.suppressPublish = false
+                conn.suppressSnapshot = false
             }
         } catch (e: Exception) {
             // 只有「连不上」才算失败；历史没放完由 loadTimedOut 单独表达。

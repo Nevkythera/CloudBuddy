@@ -2,7 +2,7 @@ import java.util.Properties
 
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
+    // AGP 9 内置 Kotlin；只保留 Compose 编译器与序列化插件。
     id("org.jetbrains.kotlin.plugin.compose")
     id("org.jetbrains.kotlin.plugin.serialization")
 }
@@ -24,7 +24,13 @@ android {
     // namespace 决定 R / BuildConfig 的包路径，和安装身份无关：
     // 保持不动，Kotlin 包结构一行都不用改。
     namespace = "cn.cloudbuddy.app"
-    compileSdk = 35
+    // Compose 1.13.0 / material3 1.5.0（Material 3 Expressive 正式版）要求
+    // compileSdk 37.1 + AGP 9.1.0，这里用带 minorApiLevel 的写法选到 37.1。
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 1
+        }
+    }
 
     defaultConfig {
         // 默认身份就是上游 CloudBuddy 的包名：基础版与完整版都用它，
@@ -117,8 +123,15 @@ android {
     sourceSets {
         // 共存版与完整版是同一套实现：直接挂 full 的源集，不复制第二份代码。
         // 复制一份的后果是改一个 bug 要改两处，第二次总会漏。
-        getByName("plus").java.srcDir("src/full/java")
-        getByName("testPlus").java.srcDir("src/testFull/java")
+        // AGP 9 内置 Kotlin 后，.kt 需挂到 kotlin 源集（仅挂 java 不再参与编译）。
+        getByName("plus").apply {
+            java.srcDir("src/full/java")
+            kotlin.srcDir("src/full/java")
+        }
+        getByName("testPlus").apply {
+            java.srcDir("src/testFull/java")
+            kotlin.srcDir("src/testFull/java")
+        }
     }
 
     compileOptions {
@@ -126,17 +139,22 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = "17"
-    }
-
     buildFeatures {
         compose = true
         buildConfig = true
+        // AGP 9 默认关闭 resValues，而 debug buildType 用 resValue 改应用名，需显式开启。
+        resValues = true
     }
 
     packaging {
         resources.excludes += setOf("/META-INF/{AL2.0,LGPL2.1}")
+    }
+}
+
+// AGP 9 内置 Kotlin：原 android.kotlinOptions{} 迁到顶层 kotlin.compilerOptions{}。
+kotlin {
+    compilerOptions {
+        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
     }
 }
 
@@ -147,7 +165,10 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
 
-    val composeBom = platform("androidx.compose:compose-bom:2024.10.01")
+    // Material 3 Expressive 正式版整链配套：BOM 2026.11.01 → material3 1.5.0
+    // + Compose 1.13.0。整条链（Gradle 9.1 / AGP 9.1 / compileSdk 37.1）全部对齐官方要求，
+    // 不再打补丁、不再 force/substitution，避免上次 1.5.0 + 底层 1.9.3 混血的启动闪退。
+    val composeBom = platform("androidx.compose:compose-bom:2026.11.01")
     implementation(composeBom)
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
@@ -199,3 +220,4 @@ dependencies {
     // 断言 tool_call 被解析、工具被执行、结果被回喂。仅测试期依赖，不进 APK。
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
 }
+

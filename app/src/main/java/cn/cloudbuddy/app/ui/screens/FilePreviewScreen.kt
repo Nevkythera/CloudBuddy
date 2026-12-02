@@ -2,7 +2,6 @@ package cn.cloudbuddy.app.ui.screens
 
 import android.graphics.BitmapFactory
 import android.webkit.WebView
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -21,10 +20,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.InsertDriveFile
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -51,6 +49,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import cn.cloudbuddy.app.ui.components.ExpressiveLoading
 import cn.cloudbuddy.app.data.BuddyRepository
 import cn.cloudbuddy.app.data.Downloads
 import cn.cloudbuddy.app.data.SandboxPath
@@ -92,7 +91,7 @@ fun FilePreviewScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Filled.ArrowBack, "返回") } },
+                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") } },
                 title = {
                     Column {
                         Text(name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -129,7 +128,7 @@ fun FilePreviewScreen(
                             }
                         }
                     ) {
-                        if (saving) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                        if (saving) ExpressiveLoading(Modifier.size(22.dp))
                         else Icon(Icons.Filled.Download, "下载")
                     }
                 },
@@ -162,12 +161,12 @@ fun FilePreviewScreen(
             }
             when {
                 loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(Modifier.size(26.dp), strokeWidth = 2.4.dp)
+                    ExpressiveLoading(Modifier.size(40.dp))
                 }
 
                 error != null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(Icons.Filled.InsertDriveFile, null, Modifier.size(30.dp))
+                        Icon(Icons.AutoMirrored.Filled.InsertDriveFile, null, Modifier.size(30.dp))
                         Spacer(Modifier.height(8.dp))
                         Text(error!!, style = MaterialTheme.typography.bodyMedium)
                     }
@@ -250,7 +249,7 @@ private fun PreviewBody(mime: String, name: String, data: ByteArray) {
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(Icons.Filled.InsertDriveFile, null, Modifier.size(34.dp))
+                Icon(Icons.AutoMirrored.Filled.InsertDriveFile, null, Modifier.size(34.dp))
                 Text("该类型不支持预览", style = MaterialTheme.typography.titleMedium)
                 Text(
                     "${mime} · ${humanSize(data.size.toLong())}",

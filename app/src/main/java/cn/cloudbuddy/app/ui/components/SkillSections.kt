@@ -27,7 +27,6 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -85,7 +84,7 @@ fun SkillsCard(ui: AppUiState, repo: BuddyRepository) {
                 )
             }
             if (ui.skillsLoading) {
-                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                ExpressiveLoading(Modifier.size(28.dp))
             } else {
                 IconButton(onClick = { repo.refreshSkills() }) {
                     Icon(Icons.Filled.Refresh, "刷新技能", Modifier.size(18.dp))
@@ -152,7 +151,7 @@ fun SkillsCard(ui: AppUiState, repo: BuddyRepository) {
                     )
                     if (ui.marketLoading) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                            ExpressiveLoading(Modifier.size(24.dp))
                             Spacer(Modifier.width(8.dp))
                             Text("正在搜索…", style = MaterialTheme.typography.bodySmall)
                         }
@@ -253,7 +252,7 @@ fun ConnectorCard(ui: AppUiState, repo: BuddyRepository) {
                 )
             }
             if (ui.connectorsLoading) {
-                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                ExpressiveLoading(Modifier.size(28.dp))
             } else {
                 IconButton(onClick = { repo.refreshConnectors() }) {
                     Icon(Icons.Filled.Refresh, "刷新连接器", Modifier.size(18.dp))
@@ -354,7 +353,7 @@ fun ConnectorCard(ui: AppUiState, repo: BuddyRepository) {
                         modifier = Modifier.fillMaxWidth()
                     )
                     if (ui.connectorCatalogLoading) {
-                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                        ExpressiveLoading(Modifier.size(24.dp))
                     }
                     Column(
                         modifier = Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
