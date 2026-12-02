@@ -1,5 +1,18 @@
 # 云伴 WorkBuddy · 第三方 Android 客户端
 
+> **这是一个 Fork 仓库（非官方、非上游）**
+>
+> - **上游原项目**：[silverwolf-lv9999/CloudBuddy](https://github.com/silverwolf-lv9999/CloudBuddy)
+>   （本仓库为其 Fork，由 `Nevkythera` 维护；原作者与贡献者的版权归原项目所有）。
+> - **代码基线**：基于上游 **1.6.3** 版本（MIT 许可时期）分叉，不含上游 1.7.0 起引入的
+>   GPL-3.0 本地 Agent 框架代码。本仓库的改动包括下拉刷新合并逻辑修复、Material 3 Expressive
+>   界面升级与构建工具链升级，详见提交历史。
+> - **许可证**：本仓库延续上游 1.6.x 基线的 **MIT 许可**（见 [LICENSE](LICENSE)）。
+>   上游自 1.7.0 起因移植 GPL-3.0 的 DSH-Watch 代码而改用 GPL-3.0；若你上游同步到 1.7.0+
+>   的代码，须按上游的 GPL-3.0 条款处理，不得与本仓库的 MIT 基线混用。
+> - **合规提示**：本项目仅供个人学习与自己账号的客户端替换使用，请遵守 WorkBuddy 服务条款；
+>   不内置任何账号、密钥或代理，不收集或上报用户数据。
+
 一个直接对接 WorkBuddy 官方云端会话协议的安卓客户端。**它不是把模型能力「反代」成本地 API 的壳子**：每一次对话仍然落在官方的云端沙箱里执行，客户端负责的是登录、ACP 事件流、以及沙箱 `/workspace` 的浏览与取回。
 
 界面与交互参考 [RikkaHub](https://github.com/rikkahub/rikkahub) 的安卓端（Kotlin + Jetpack Compose + Material 3：思考卡片、消息折叠、模型与设置的组织方式），协议层参考 [Wearbuddy](https://github.com/Oride-it/Wearbuddy) 对 WorkBuddy 云端接口的复原。
@@ -357,4 +370,10 @@ app/src/full、app/src/base 是档位差异源集：本机 agent（Koog）、第
 - 不内置任何账号、密钥或代理服务；不收集、不上报用户数据。
 - 登录凭据仅保存在应用私有目录（SharedPreferences），退出登录即清除。
 
-MIT License.
+## 许可与 Fork 说明
+
+本仓库是 [silverwolf-lv9999/CloudBuddy](https://github.com/silverwolf-lv9999/CloudBuddy) 的 Fork，
+基于上游 1.6.3（MIT 许可时期）分叉，延续 **MIT 许可**，全文见 [LICENSE](LICENSE)。
+上游自 1.7.0 起因移植 GPL-3.0 的 [DSH-Watch](https://github.com/dsdzm/DSH-Watch) 本地 Agent 框架
+而改用 GPL-3.0；本 Fork 不含该部分代码，故仍按 MIT 分发。若日后同步上游 1.7.0+ 的代码，
+须一并切换至 GPL-3.0 并保留上游 NOTICE 中的原始版权声明，不得与本仓库的 MIT 基线混用。
