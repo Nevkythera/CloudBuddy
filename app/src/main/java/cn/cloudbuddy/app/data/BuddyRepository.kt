@@ -22,24 +22,82 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * 一条消息的内容指纹——下拉刷新增量合并的比对键。
+ * 单条消息的内容指纹——仅供磁盘缓存判等/去重使用（不参与历史合并对齐）。
+ * 历史合并按「轮」进行，见 [mergeIncrementalMessages]。
  *
- * 不能用 [ChatMessage.id] 做跨连接比对：reducer 每次新建连接都从 `m0` 重新编号，
- * 本地（旧连接）的 `m3` 和云端回放（新连接）的 `m3` 未必是同一条。指纹取决定
- * 「这条消息是什么」的稳定字段；`streaming` 是瞬时态，不纳入。
+ * 不能用 [ChatMessage.id] 做跨连接比对：reducer 每次新建连接都从 `m0` 重新编号。
+ * `streaming` 是瞬时态，不纳入。
  */
 internal fun messageFingerprint(m: ChatMessage): String =
     "${m.role}|${m.shownText}|${m.failed}|${m.toolState}|${m.detail}"
 
 /**
- * 下拉刷新的增量合并：本地消息全部保留，只把云端快照里「确实新增」的消息按序补进来。
+ * 会话历史增量合并——按「轮」对齐。
  *
- * 历史是顺序追加的，`historyTurns` 裁剪只砍头部，所以本地列表是远端快照的一段连续窗口。
- * 用「本地首条指纹在远端最后一次出现」定位窗口起点（`lastIndexOf` 避开重复内容匹配到早期），
- * 起点之后指纹不在本地集合里的即为云端新增，按远端顺序追加到尾部。
+ * ## 为什么不照搬旧的逐条指纹合并
+ * 旧实现用整条消息文本当指纹、再做集合差集，有三个致命缺陷：
+ * 1. 正在流式输出的消息逐帧增长，「半截」和「完整」文本指纹不同 → 同一条被当成新增，
+ *    结果同一轮里出现两遍（一遍半截、一遍完整）；
+ * 2. 用「本地首条指纹在远端的位置」定位窗口，一旦本地缓存被裁剪/工具状态推进
+ *    导致首条对不上，就直接 `return local` —— 整个增量同步凭空失效；
+ * 3. 工具状态 `RUNNING→DONE` 文本变了，被当成新消息追加，同一工具调用出现两行。
  *
- * 一个指纹都匹配不上时保守返回 [local]，绝不整份替换——本地可能正有输出中的轮次，
- * 宁可这次不合并，也不能用远端快照冲掉它。
+ * ## 本实现按「轮」对齐
+ * 一轮 = 一条 USER 提问 + 其后所有过程/回答消息（首个 USER 之前的内容算前导轮）。
+ * 历史是纯追加的，所以本地轮序列是远端轮序列的「保序子序列」：用每轮的锚点
+ * （USER 提问文本）配对，远端多出的轮追加、本地多出的轮保留（正在输出/刚发出的），
+ * 双方都有的轮取「信息量更大」的一版——于是：
+ * - 本地 7 轮、云端 10 轮 → 只补后 3 轮，前 7 轮原样；
+ * - 某轮正在输出：远端回放已完整就取远端，本地实时流更靠前就取本地，绝不重复；
+ * - 工具状态推进在同一轮内被信息量更大的版本整体替换，不会追加成新行；
+ * - 执行中的会话：远端回放里那一轮也在（正在实时产生的消息），一并同步进来。
+ *
+ * 只有当一轮锚点都对不上（不同会话/账号切换）时才保守返回 local，绝不整份替换。
+ */
+
+/** 轮的锚点：该轮首条 USER 的文本；前导轮用一个不可能与真实文本冲突的哨兵值。 */
+private fun turnAnchor(turn: List<ChatMessage>): String =
+    turn.firstOrNull()?.takeIf { it.role == ChatRole.USER }?.shownText ?: "\u0000pre"
+
+/** 把消息按 USER 切成轮；首个 USER 之前的内容归入前导轮。 */
+private fun splitTurns(messages: List<ChatMessage>): List<List<ChatMessage>> {
+    if (messages.isEmpty()) return emptyList()
+    val turns = mutableListOf<MutableList<ChatMessage>>()
+    var current: MutableList<ChatMessage>? = null
+    for (m in messages) {
+        if (m.role == ChatRole.USER || current == null) {
+            current = mutableListOf()
+            turns.add(current)
+        }
+        current.add(m)
+    }
+    return turns
+}
+
+/**
+ * 一轮的「完成度/信息量」评分，同轮双方都有时用它决定取哪一版。
+ *
+ * 分层打分，各层权重足够拉开，避免低优先级信号淹没高优先级：
+ * 1. 消息条数——流式输出从半截到完整，条数只会增不会减，条数多的更完整；
+ * 2. 终态工具数——工具 RUNNING→DONE/FAILED 是状态推进，文本可能反而变短
+ *    （「…」→「✓」），故终态工具单独加权，确保推进版胜过运行中版；
+ * 3. 正文长度——兜底，本地实时流比远端快照多输出了字时取本地。
+ *    封顶以免超长文本盖过终态工具信号。用 Long 防止大会话溢出。
+ */
+private fun turnScore(turn: List<ChatMessage>): Long {
+    val terminalTools = turn.count {
+        it.role == ChatRole.TOOL && (it.toolState == ToolState.DONE || it.toolState == ToolState.FAILED)
+    }
+    return turn.size.toLong() * 1_000_000_000L +
+        terminalTools * 1_000_000L +
+        turn.sumOf { it.shownText.length.toLong() }.coerceAtMost(999_999L)
+}
+
+/**
+ * 增量合并：以远端为基底补轮，本地独有/更完整的轮保留。
+ *
+ * @param local  本地当前消息（可能含正在输出的轮）
+ * @param remote 远端回放快照（权威历史）
  */
 internal fun mergeIncrementalMessages(
     local: List<ChatMessage>,
@@ -47,16 +105,39 @@ internal fun mergeIncrementalMessages(
 ): List<ChatMessage> {
     if (local.isEmpty()) return remote
     if (remote.isEmpty()) return local
-    val localFps = local.map(::messageFingerprint).toSet()
-    val remoteFps = remote.map(::messageFingerprint)
-    val firstFp = messageFingerprint(local.first())
-    var start = remoteFps.lastIndexOf(firstFp)
-    if (start < 0) start = remoteFps.lastIndexOf(messageFingerprint(local.last()))
-    if (start < 0) return local
-    val additions = (start until remote.size)
-        .map { remote[it] }
-        .filterNot { messageFingerprint(it) in localFps }
-    return if (additions.isEmpty()) local else local + additions
+    val lt = splitTurns(local)
+    val rt = splitTurns(remote)
+    if (lt.isEmpty()) return remote
+    if (rt.isEmpty()) return local
+
+    val localAnchors = lt.map(::turnAnchor)
+    val remoteAnchors = rt.map(::turnAnchor)
+    // 一轮锚点都对不上：不同会话/账号切换，保守不动，绝不整份替换。
+    if (localAnchors.none { it in remoteAnchors }) return local
+
+    val out = mutableListOf<ChatMessage>()
+    var i = 0 // local 轮游标
+    for (j in rt.indices) {
+        val rTurn = rt[j]
+        // 在 local 剩余轮里找同锚点的轮（保序，从游标往后找第一个）。
+        var matchAt = -1
+        for (k in i until lt.size) {
+            if (localAnchors[k] == remoteAnchors[j]) { matchAt = k; break }
+        }
+        if (matchAt >= 0) {
+            // local[i..matchAt) 是本地特有轮（正在输出/刚发出的），先原样补回。
+            for (k in i until matchAt) out += lt[k]
+            // 同一轮：信息量大的一版胜出（远端补全 or 本地实时流更靠前）。
+            out += if (turnScore(rTurn) >= turnScore(lt[matchAt])) rTurn else lt[matchAt]
+            i = matchAt + 1
+        } else {
+            // 远端这一轮本地没有：云端新增（含正在执行的那一轮），一并同步进来。
+            out += rTurn
+        }
+    }
+    // local 剩余轮：本地特有、远端快照里还没有（正在输出/刚发出），保留在尾部。
+    while (i < lt.size) out += lt[i++]
+    return out
 }
 
 /** 待发送的本地附件。 */
@@ -710,16 +791,20 @@ class BuddyRepository(val settings: AppSettings) {
     }
 
     /**
-     * 静默重建连接并替换消息，不显示「正在载入」、不清空当前内容。
+     * 静默对账并补消息，不显示「正在载入」、不清空当前内容。
      *
      * 用于「任务在云端继续跑」的场景：用户不该看到进度条，只该看到内容变多。
+     *
+     * 关键修复：旧实现无条件 `connections.remove(id)?.close()` 再重建，会掐断正在推送的
+     * 实时流、回放期间界面停住、回放完又从头推一遍——「执行中同步到一半断开重来」的根因。
+     * 改为复用活连接（已 closed 时 connection() 内部自会重建），并按轮合并而非整份替换，
+     * 保住本地正在输出的轮次。
      */
     private suspend fun silentResync(id: String): Boolean {
         // 本机会话没有云端历史可补：这里替换 messages 的语义对它就是「清空」。
         if (_ui.value.activeId != id || hasLiveTurn(id)) return false
         if (isLocalConv(id)) return false
         val conn = withContext(Dispatchers.IO) {
-            connections.remove(id)?.close()
             // 静默 load：补历史本就该「内容悄悄变多」，不该因 session/load 回放再次触发
             // 全量拉取动画（onReplayProgress → loadingConversation）。快照由下面主动取。
             connection(id, silentLoad = true, suppressSnapshotLoad = true)
@@ -734,11 +819,13 @@ class BuddyRepository(val settings: AppSettings) {
         } else {
             snap.state
         }
+        // 按轮合并：本地独有/更完整的轮（正在输出、刚发出的）保留，只补云端多出的轮。
+        val merged = mergeIncrementalMessages(current.messages, snap.messages)
         synchronized(uiLock) {
             val cur = _ui.value
             if (cur.activeId != id) return false
             _ui.value = cur.copy(
-                messages = snap.messages,
+                messages = merged,
                 artifacts = snap.artifacts,
                 state = state,
                 ask = snap.ask,
@@ -750,10 +837,10 @@ class BuddyRepository(val settings: AppSettings) {
         val freshAt = runCatching { api.batchGet(listOf(id)).firstOrNull()?.updatedAt }
             .getOrNull() ?: System.currentTimeMillis()
         syncedAt[id] = freshAt
-        // 补历史拿到的也是云端最新快照：同步进缓存并推进版本戳，这样下次打开能直接
-        // 命中缓存、不必再回放一遍。会话已终结才写（执行中的中间态不该污染缓存）。
+        // 合并后的快照同步进缓存并推进版本戳，下次打开能直接命中缓存。会话已终结才写
+        // （执行中的中间态不该污染缓存）。用 merged 而非 snap.messages，保住本地独有轮。
         if (!StateReconciler.isActive(snap.state) && freshAt > 0L) {
-            cacheCloudMessages(id, snap.messages)
+            cacheCloudMessages(id, merged)
             settings.setCloudCacheStamp(id, freshAt)
         }
         return true
@@ -797,10 +884,11 @@ class BuddyRepository(val settings: AppSettings) {
         }
         // 补历史：复用的连接可能早就不推事件了，执行中的会话要立刻拉一次把新消息捞回来。
         // 假终态也算——否则服务端那个默认上报会把补历史的路一起堵死。
-        // 但「刚刚完整 load 过」这次绝不补：那条连接是全新的、session/load 已回放完历史，
-        // 正在输出的轮次靠它的实时 SSE 推送。此刻再 silentResync 会关掉这条活连接、
-        // 二次 load，把正在输出的轮次冲掉——正是「执行中会话输出轮次没加载」的元凶。
-        // 真需要补的时机交给后续轮询：那时若流确实死了（streamAlive=false），自然会谈。
+        // 但「刚刚完整 load 过」这次绝不补：那条连接刚回放完历史，正在输出的轮次靠它的
+        // 实时 SSE 推送，此刻立刻二次对账没有意义。真需要补的时机交给后续轮询：那时若流
+        // 确实死了（streamAlive=false），自然会谈。
+        // 注：即便后续触发 silentResync，也已改为复用活连接 + 按轮合并，不再 close 重建，
+        // 因此不会再出现「同步到一半断开、回放、从头再来」的循环。
         if (!justLoaded && !streamAlive(id) && !hasLiveTurn(id) &&
             (suspectedFakeEnd || StateReconciler.isActive(remote.state) || openTurn(id))
         ) {
@@ -2025,33 +2113,13 @@ class BuddyRepository(val settings: AppSettings) {
         val canUseCache = !forceReload && remoteNow != null
         val cached = if (canUseCache) cachedHistoryFor(id) else emptyList()
 
-        // 缓存是否就是云端最新：服务端给了可信 updatedAt、且没超过缓存写入时记录的版本戳。
-        // updatedAt <= 0 视为不可信（服务端没给时间），保守走回放。
-        // 执行中会话**绝不**命中这里：服务端 updatedAt 滞后于流式产生的新消息，一旦把缓存
-        // 当成最新而不建连，这一轮正在产生的新消息就永远上不了屏。它必须走静默 load。
-        val cacheStamp = settings.cloudCacheStamp(id)
+        // 缓存只做秒显，绝不因为「版本戳看着新」就跳过对账直接 return。
+        // 旧实现的 cacheIsFresh 快速路径有致命缺陷：云端 updatedAt 是整条会话的版本戳，
+        // 缓存写入时把它记成水位，可本地缓存可能已被 historyTurns 裁剪、或别的设备刚产生
+        // 了新消息而 updatedAt 尚未推进到客户端可见——此时「戳新」不等于「消息全」，直接
+        // return 就表现为「重开已缓存的会话不同步」。进入会话是一次增量同步：缓存先秒显，
+        // 随后无条件建连拿一次快照，按轮补缺（见下方 onSuccess 的 mergeIncrementalMessages）。
         val remoteUpdatedAt = remoteNow?.updatedAt ?: 0L
-        val cacheIsFresh = !runningNow && cached.isNotEmpty() && remoteUpdatedAt > 0L &&
-            remoteUpdatedAt <= cacheStamp
-        if (cacheIsFresh) {
-            // 缓存即最新真相：直接渲染，不开连接、不开拉取动画。状态和产物取会话列表里
-            // 服务端权威的那条（缓存只存消息，不存 artifacts/ask）。同步水位推进到本次版本，
-            // 避免随后的对账又把这条会话当成「有新内容」触发一次补历史。
-            val remoteConv = _ui.value.conversations.firstOrNull { it.id == id }
-            syncedAt[id] = remoteUpdatedAt
-            _ui.value = _ui.value.copy(
-                messages = cached,
-                artifacts = remoteConv?.artifacts ?: _ui.value.artifacts,
-                ask = remoteConv?.ask,
-                error = remoteConv?.error,
-                state = remoteNow?.state ?: TurnState.IDLE,
-                loadingConversation = false,
-                historyProgress = 0,
-                historyNotice = null,
-                activeTitle = remoteConv?.title ?: _ui.value.activeTitle
-            )
-            return
-        }
 
         if (cached.isNotEmpty()) {
             // 缓存可能是旧版：秒显占位。
@@ -2083,31 +2151,31 @@ class BuddyRepository(val settings: AppSettings) {
             val openState = if (runningNow && remoteNow != null &&
                 StateReconciler.isActive(remoteNow.state) && !StateReconciler.isActive(snap.state)
             ) remoteNow.state else snap.state
-            // 回放超时 = 历史可能没放完。只有在快照**完全为空**时才退回缓存占位——
-            // 哪怕超时，只要 reducer 已经收到任何消息（含正在输出轮次的实时 chunk），
-            // 这份 fresh 快照也比过期缓存更接近真相：执行中会话的缓存是上一轮的旧快照，
-            // 拿它盖掉正在输出的轮次，正是「正在输出那一轮没加载」的元凶。
-            // 正常放完时 snap.messages 是云端最新真相，整体替换掉缓存占位。
+            // 进入会话 = 增量同步：以缓存秒显内容为本地基线，把回放快照按「轮」合并。
+            // 不是整份替换——本地可能有正在输出/刚发出、快照里还没有的轮次，整份替换会把
+            // 它们冲掉（「输出轮次没加载」的元凶）；按轮合并在双方都有时取信息量更大的一版，
+            // 远端多出的轮（含正在执行的那一轮）补进来，本地独有轮保留。
+            // 回放超时导致快照完全为空时退回缓存占位；只要 reducer 收到任何消息就可信。
             val timedOut = conn.loadTimedOut
-            val snapshotUsable = snap.messages.isNotEmpty() || cached.isEmpty()
+            val merged = mergeIncrementalMessages(cached, snap.messages)
+            val snapshotUsable = merged.isNotEmpty() || cached.isEmpty()
             _ui.value = _ui.value.copy(
                 loadingConversation = false,
                 historyProgress = 0,
                 historyNotice = if (timedOut && !snapshotUsable) HISTORY_TIMEOUT_NOTICE
                     else if (cached.isNotEmpty()) CACHE_SYNC_NOTICE else null,
-                messages = if (!snapshotUsable) cached else snap.messages,
+                messages = if (!snapshotUsable) cached else merged,
                 artifacts = snap.artifacts,
                 state = openState,
                 ask = snap.ask,
                 error = snap.error,
                 activeTitle = _ui.value.conversations.firstOrNull { it.id == id }?.title ?: _ui.value.activeTitle
             )
-            // 回放拿到的完整快照就是最新真相，回写缓存供下次秒显。
-            // 用 replace 整份替换（不是 append），避免旧缓存残留导致消息重复。
-            // 三种情况不写：执行中的会话（快照可能停在任务中途，由这一轮结束时的收尾回写）；
-            // 回放超时（部分快照会污染缓存）；以及正在执行时不回写。
+            // 用合并后的完整快照回写缓存供下次秒显：它既含云端新增轮，也保住了本地输出中的轮。
+            // 两种情况不写：执行中（快照可能停在任务中途，由这一轮结束时的收尾回写）、
+            // 回放超时（部分快照会污染缓存）。
             if (!runningNow && !timedOut) {
-                cacheCloudMessages(id, snap.messages)
+                cacheCloudMessages(id, merged)
                 // 绑定这份缓存对应的服务端版本：用打开时查到的 updatedAt（保守值）。
                 // 宁可偏小——下次打开会多校验/回放一次，也绝不偏大导致新消息被缓存挡住。
                 if (remoteUpdatedAt > 0L) settings.setCloudCacheStamp(id, remoteUpdatedAt)
@@ -2150,10 +2218,16 @@ class BuddyRepository(val settings: AppSettings) {
     /**
      * 下拉刷新（增量）：检查云端这条会话是否比本地多出新内容，有就只把新增部分补进来。
      *
-     * 与 [reloadConversation] 的区别：不清缓存、不整份替换消息、不显示全量拉取动画。
-     * 先用服务端 updatedAt 与本地水位比对——没有新内容时连连接都不建，避免「每次下拉
-     * 都全量回放一遍」；确认有新内容才静默重建连接拉一次快照，按消息 id 差集**只追加
-     * 云端新出现的消息**，本地正在输出/刚收尾的轮次原样保留，绝不被重放快照冲掉。
+     * 与 [reloadConversation]（全量重建）的区别：不清缓存、不整份替换、不显示全量动画。
+     * 复用现有连接拿快照，按「轮」合并——本地正在输出/刚收尾的轮原样保留，云端多出的轮
+     * 补进来（含正在执行的那一轮）。
+     *
+     * 关键修复（对照旧缺陷）：
+     * - 旧实现「执行中直接 return、无需刷新」是逃避：执行中的轮次同样要按轮对账补缺；
+     * - 旧实现无条件 `connections.remove(id)?.close()` 再重建，会掐断正在推送的实时流，
+     *   回放期间 suppressPublish 让界面停住，回放完又从头推一遍——这正是「执行中同步
+     *   到一半断开然后重新同步」的根因。改为复用活连接；只有连接确实已 closed 时
+     *   connection() 内部才会重建。
      */
     suspend fun pullRefreshConversation(id: String) {
         if (_ui.value.activeId != id) return
@@ -2161,32 +2235,22 @@ class BuddyRepository(val settings: AppSettings) {
             _events.tryEmit("本机会话没有云端历史可刷新")
             return
         }
-        // 正在执行/在途：新内容靠实时 SSE 推送，重建连接反而会打断正在输出的轮次。
-        if (hasLiveTurn(id) || streamAlive(id) || openTurn(id)) {
-            _events.tryEmit("对话正在实时更新，无需刷新")
-            return
-        }
-        // 并发闸门：下拉手势可被连续触发，且 connection() 里关旧连接再建是有副作用的
-        // 重量级操作。同一会话同时只允许一条刷新在跑，其余直接丢弃（用户再拉一次即可）。
+        // 并发闸门：下拉手势可被连续触发，同一会话同时只允许一条刷新在跑。
         if (!pullRefreshing.compareAndSet(false, true)) return
         try {
-            // 1) 静默重建连接拉一次完整快照。旧连接可能已僵死、reducer 里没有云端新产生的
-            //    消息，所以必须先关掉再建。
+            // 1) 复用现有连接拿快照，绝不主动 close 活连接。
             //
-            //    这里刻意**不做**「updatedAt <= 水位 就跳过」的快速路径：打开会话时
-            //    openConversation/reconcileAfterOpen 会把 syncedAt 与 cloudCacheStamp
-            //    推到当时的 updatedAt，而本地消息可能来自更早的缓存或被 historyTurns 裁剪，
-            //    两者水位并不真正对齐。用那个 stamp 当门禁会把「本地缺、云端有」的会话
-            //    误判成「已是最新」而直接 return——这正是功能形同虚设的根因。
-            //    下拉刷新是低频的用户主动操作，永远取一次快照、用内容差集判断，代价可接受。
+            //    这里刻意**不做**「updatedAt <= 水位 就跳过」的快速路径：水位与本地实际
+            //    消息并不真正对齐（缓存可能被 historyTurns 裁剪），用 stamp 当门禁会把
+            //    「本地缺、云端有」误判成「已最新」而直接 return——功能形同虚设的根因。
+            //    每次都取一次快照、按轮对账，代价可接受。
             val conn = withContext(Dispatchers.IO) {
-                connections.remove(id)?.close()
                 connection(id, silentLoad = true, suppressSnapshotLoad = true)
             }
             if (_ui.value.activeId != id) return
             val snap = conn.snapshot()
 
-            // 2) 按内容指纹增量合并：本地消息全保留，只追加云端真正多出的消息。
+            // 2) 按轮增量合并：本地独有/更完整的轮保留，只补云端多出的轮。
             val current = _ui.value
             val merged = mergeIncrementalMessages(current.messages, snap.messages)
             val added = merged.size - current.messages.size
